@@ -6,11 +6,11 @@ umt 按卷 UUID 记住目标挂载点，同一块硬盘上的不同卷可以分�
 
 ## 安装与升级
 
-[下载 umt 0.2.0 预览版（DMG，Apple Silicon）](https://github.com/ulleo/umt/releases/download/umt-v0.2.0/umt.dmg) · [SHA-256 校验文件](https://github.com/ulleo/umt/releases/download/umt-v0.2.0/SHA256SUMS.txt) · [发行说明](https://github.com/ulleo/umt/releases/tag/umt-v0.2.0)
+[下载 umt 0.2.1 预览版（DMG，Apple Silicon）](https://github.com/ulleo/umt/releases/download/umt-v0.2.1/umt.dmg) · [SHA-256 校验文件](https://github.com/ulleo/umt/releases/download/umt-v0.2.1/SHA256SUMS.txt) · [发行说明](https://github.com/ulleo/umt/releases/tag/umt-v0.2.1)
 
 1. 将 `umt.dmg` 和 `SHA256SUMS.txt` 保存到同一目录，在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认输出为 `umt.dmg: OK`。升级用户请先按下方步骤备份配置。
 2. 打开 `umt.dmg`，将 `umt.app` 拖到窗口内的“应用程序”快捷方式，复制完成后推出磁盘映像。也可以从[源码构建](#构建)。
-3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部确认版本为 `v0.2.0`。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
+3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部确认版本为 `v0.2.1`。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
 
 预览版使用临时签名，未经 Developer ID 签名和 Apple 公证。macOS 可能阻止首次打开，更新后也可能再次询问可移除宗卷访问权限。校验值可用于确认下载内容是否一致，不能验证发布者身份。
 
@@ -83,7 +83,7 @@ NTFS 重新挂载前，助手会检查驱动和 macFUSE 挂载工具能否启动
 
 本地 ad hoc 签名版和 macOS 12 使用当前用户的 LaunchAgent。请先将应用放在固定位置，移动前关闭开关，移动后重新开启。macOS 13 及以上的证书签名版使用 SMAppService，已有用户级登录项时继续管理该项，避免重复注册。
 
-每次登录只运行一轮。任务在后台等待 **5 秒**，按首次扫描确定本轮范围，限时复查已发现但尚未就绪的设备，完成后退出。打开窗口、刷新、唤醒或后插设备均不会触发新一轮。后插的卷仍可手动操作。
+每次登录只运行一轮。任务在后台等待 **5 秒**，再查询磁盘清单。首次清单查询的时限为 **15 秒**，若超时，本轮停止，不再重试。任务按首次扫描确定本轮范围，限时复查已发现但尚未就绪的设备，完成后退出。打开窗口、刷新、唤醒或后插设备均不会触发新一轮。后插的卷仍可手动操作。
 
 | 卷的情况 | 登录任务的处理 |
 | --- | --- |
