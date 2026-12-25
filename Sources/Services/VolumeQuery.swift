@@ -311,7 +311,9 @@ struct VolumeQuery {
     private func enumerate(login: LoginTiming? = nil, confirmingAbsence: Bool = false) throws -> Inventory {
         let forLogin = login != nil
         let requireIdentity = forLogin || confirmingAbsence
-        let list = try propertyList(arguments: ["list", "-plist"])
+        // Allow for a cold start only on the first login scan. Preflight and helper scans recheck a device.
+        let initialLoginScan = forLogin && login?.recheckDevice == nil
+        let list = try propertyList(arguments: ["list", "-plist"], timeout: initialLoginScan ? 15 : 3)
         if let all = list["AllDisks"], !(all is [String]) { throw VolumeQueryFailure.malformed("卷列表") }
         if let nodes = list["AllDisksAndPartitions"], !(nodes is [[String: Any]]) { throw VolumeQueryFailure.malformed("卷列表") }
         guard list["AllDisks"] is [String] || list["AllDisksAndPartitions"] is [[String: Any]] else {

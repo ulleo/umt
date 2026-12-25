@@ -24,6 +24,7 @@ private final class Login {
     var afterSleep: () -> Void = {}
     var requested: [(time: TimeInterval, device: String)] = []
     var resolved: [String] = []
+    var listDuration: TimeInterval = 0
     var list = plist(["AllDisks": ["disk99s1"]])
     var apfsList = plist(["Containers": []])
     var details: [String: CommandResult] = [
@@ -39,11 +40,14 @@ private final class Login {
 
     func run() -> LoginInventory {
         let query = VolumeQuery { executable, arguments, timeout in
-            expect(executable == Constants.diskUtilPath && (0...3).contains(timeout), "only bounded diskutil queries")
+            expect(executable == Constants.diskUtilPath && timeout > 0, "only diskutil queries with a positive timeout")
             if arguments == ["list", "-plist"] {
                 self.requested.append((self.time, "list"))
+                self.time += min(self.listDuration, timeout)
+                if self.listDuration > timeout { return CommandResult(outcome: .timedOut) }
                 return self.list
             }
+            expect(timeout <= 3, "device and APFS queries must keep their short deadlines")
             if arguments == ["apfs", "list", "-plist"] { return self.apfsList }
             if arguments.count == 3 && arguments.prefix(2) == ["info", "-plist"] {
                 self.requested.append((self.time, arguments[2]))
@@ -79,6 +83,22 @@ struct LoginVolumeDiscoveryTests {
                login.resolved == ["~/Mounted/A"],
                "the first scan must start five seconds after login and identify the configured external volume")
         print("PASS: login waits five seconds and only queries diskutil")
+
+        let coldStart = try Login()
+        coldStart.listDuration = 4
+        let discovered = coldStart.run()
+        expect(discovered.candidates.map(\.uuid) == [a] && discovered.issues.isEmpty &&
+               coldStart.requested.map(\.device) == ["list", "disk99s1"],
+               "a four-second initial list must still discover the volume without restarting the scan")
+
+        let stalledList = try Login("\(a):~/A\n\(b):~/B")
+        stalledList.listDuration = 16
+        let unconfirmed = stalledList.run()
+        expect(stalledList.time == 5 + 15 && stalledList.requested.map(\.device) == ["list"] &&
+               unconfirmed.candidates.isEmpty && unconfirmed.issues.map(\.uuid) == [a, b] &&
+               unconfirmed.issues.allSatisfy { $0.queryIssue?.failure == .timedOut },
+               "after fifteen seconds both targets must remain unconfirmed without any further query")
+        print("PASS: the initial login list can take up to fifteen seconds and is never retried")
 
         let legacy = "\(a):invalid\r\n \(a.lowercased()) : ~/Mounted/First: Data  \r\n\(a):~/Other\r\n\(b):"
         let configured = try Login(legacy)

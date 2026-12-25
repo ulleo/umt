@@ -66,6 +66,7 @@ private final class Request {
     func execute(_ program: String, _ args: [String], _ timeout: TimeInterval) -> CommandResult {
         if program == "/usr/sbin/diskutil" && args.first != "unmount" {
             if args == ["list", "-plist"] {
+                expect(timeout == 3, "the restricted helper must keep its three-second inventory timeout")
                 if listTimedOut { return CommandResult(outcome: .timedOut) }
                 return plist(["AllDisks": devices.keys.sorted()])
             }
