@@ -56,6 +56,7 @@ private final class Login: LoginItem {
     var apfsContainers = [[String: Any]]()
     var timedOutDevice: String?
     var listTimedOut = false
+    var listTimeouts = [TimeInterval]()
     var infoRequests = [String]()
     var commands = [[String]]()
     var checks = [[String]]()
@@ -97,6 +98,7 @@ private final class Login: LoginItem {
         expect(time >= 5, "disk queries must wait for login")
         if executable == Constants.diskUtilPath {
             if args == ["list", "-plist"] {
+                listTimeouts.append(timeout)
                 if listTimedOut { return CommandResult(outcome: .timedOut) }
                 return plist(list ?? ["AllDisks": details.keys.sorted()])
             }
@@ -610,6 +612,9 @@ struct LoginMountTests {
         let login = try Login.forRemount()
         login.add(b, "disk20s2", mountedAt: login.root.path + "/Other")
         login.launch()
+        expect(login.listTimeouts.first == 15 && login.listTimeouts.count > 1 &&
+            login.listTimeouts.dropFirst().allSatisfy { $0 == 3 },
+            "only the initial disk list gets fifteen seconds, including in a full remount")
         expect(login.checks == [helper("check", a, "disk20s1", login.remountPath)] && login.mountChecks.count == 1 &&
             login.commands == [
             helper("remount-unmount", a, "disk20s1", login.remountPath, source: login.originalPath),
