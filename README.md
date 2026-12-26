@@ -1,16 +1,18 @@
 # umt
 
+<img src="Resources/AppIcon.svg" alt="umt 应用图标，白色 MT 和两块薄荷绿硬盘" width="96" height="96">
+
 **umt**（ulleo Mount Tool）让你在 Mac 上更方便地挂载和管理外置硬盘。配好 [NTFS 读写](#ntfs-读写)后，可以把 NTFS 卷挂载到自己指定的目录，查看实际挂载点和读写状态。
 
 umt 按卷 UUID 记住目标挂载点，同一块硬盘上的不同卷可以分别设置。你可以手动挂载，也可以开启登录后自动挂载。登录时未连接的卷会跳过，之后接入再手动处理。
 
 ## 安装与升级
 
-[下载 umt 0.2.1 预览版（DMG，Apple Silicon）](https://github.com/ulleo/umt/releases/download/umt-v0.2.1/umt.dmg) · [SHA-256 校验文件](https://github.com/ulleo/umt/releases/download/umt-v0.2.1/SHA256SUMS.txt) · [发行说明](https://github.com/ulleo/umt/releases/tag/umt-v0.2.1)
+[下载 umt 0.2.2 预览版（DMG，Apple Silicon）](https://github.com/ulleo/umt/releases/download/umt-v0.2.2/umt.dmg) · [SHA-256 校验文件](https://github.com/ulleo/umt/releases/download/umt-v0.2.2/SHA256SUMS.txt) · [发行说明](https://github.com/ulleo/umt/releases/tag/umt-v0.2.2)
 
 1. 将 `umt.dmg` 和 `SHA256SUMS.txt` 保存到同一目录，在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认输出为 `umt.dmg: OK`。升级用户请先按下方步骤备份配置。
 2. 打开 `umt.dmg`，将 `umt.app` 拖到窗口内的“应用程序”快捷方式，复制完成后推出磁盘映像。也可以从[源码构建](#构建)。
-3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部确认版本为 `v0.2.1`。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
+3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部确认版本为 `v0.2.2`。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
 
 预览版使用临时签名，未经 Developer ID 签名和 Apple 公证。macOS 可能阻止首次打开，更新后也可能再次询问可移除宗卷访问权限。校验值可用于确认下载内容是否一致，不能验证发布者身份。
 
