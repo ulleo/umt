@@ -5,15 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCES_DIR="$SCRIPT_DIR/Sources"
 BUILD_DIR="${UMT_BUILD_DIR:-${SIMPLENTFS_BUILD_DIR:-$SCRIPT_DIR/.build}}"
 APP_BUNDLE="${UMT_APP_DIR:-${SIMPLENTFS_APP_DIR:-$SCRIPT_DIR/apps/umt.app}}"
+version_info="$(cd "$SCRIPT_DIR" && /bin/bash scripts/version.sh)"
+read -r APP_VERSION SHORT_VERSION BUILD_NUMBER <<< "$version_info"
 SDK="${SDKROOT:-$(xcrun --show-sdk-path)}"
-APP_VERSION="$(awk -F '"' '/static let appVersion =/ { print $2 }' "$SOURCES_DIR/Utilities/Constants.swift")"
 BUNDLE_ID="$(awk -F '"' '/static let bundleIdentifier =/ { print $2 }' "$SOURCES_DIR/Utilities/Constants.swift")"
 agent="$BUNDLE_ID.login.plist"
 [[ "$BUNDLE_ID" == "com.ulleo.umt" && "$(plutil -extract Label raw -o - "$SCRIPT_DIR/Resources/$agent")" == "$BUNDLE_ID.login" ]] || exit 1
-if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Invalid app version: $APP_VERSION" >&2
-    exit 1
-fi
 
 mkdir -p "$BUILD_DIR"
 STAGING_DIR="$(mktemp -d "$BUILD_DIR/compile.XXXXXX")"
@@ -22,7 +19,7 @@ trap 'rm -rf "$STAGING_DIR"' EXIT
 SWIFT_FILES=()
 while IFS= read -r source; do SWIFT_FILES+=("$source"); done < <(find "$SOURCES_DIR" -name '*.swift' -type f | LC_ALL=C sort)
 
-echo "🔨 开始编译..."
+echo "🔨 开始编译 umt $APP_VERSION..."
 
 # Keep UI, editable configuration, login registration and the installer out of the privileged binary.
 swiftc -sdk "$SDK" -target arm64-apple-macos12.0 -O -whole-module-optimization -DUMT_HELPER \
@@ -36,10 +33,13 @@ codesign --force --sign - --identifier "$BUNDLE_ID.helper" --options runtime "$S
 # Pin the signed helper in the main executable before either file enters the app bundle.
 helper_digest="$(/usr/bin/shasum -a 256 < "$STAGING_DIR/umtHelper" | /usr/bin/awk '{print $1}')"
 [[ "$helper_digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
-printf 'enum BundledHelper { static let sha256 = "%s" }\n' "$helper_digest" > "$STAGING_DIR/BundledHelper.swift"
+cat > "$STAGING_DIR/BuildInfo.swift" << SWIFT
+enum BundledHelper { static let sha256 = "$helper_digest" }
+extension Constants { static let appVersion = "$APP_VERSION" }
+SWIFT
 swiftc -sdk "$SDK" -target arm64-apple-macos12.0 -O "${SWIFT_FILES[@]}" \
     -import-objc-header "$SDK/System/Library/Frameworks/IOKit.framework/Headers/storage/nvme/NVMeSMARTLibExternal.h" \
-    "$STAGING_DIR/BundledHelper.swift" -o "$STAGING_DIR/umt"
+    "$STAGING_DIR/BuildInfo.swift" -o "$STAGING_DIR/umt"
 
 # Publish only after a successful compile; never clear an existing build or app directory.
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDLE/Contents/Resources"
@@ -58,8 +58,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>umt</string>
-    <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
-    <key>CFBundleVersion</key><string>$APP_VERSION</string>
+    <key>UMTDisplayVersion</key><string>$APP_VERSION</string>
+    <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 ulleo · GPL-3.0-only</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
