@@ -61,15 +61,26 @@ struct VolumeQueryTests {
         expect(commands.calls.filter { $0 == "info|-plist|disk99s1" }.count == 1, "scan must query each device only once")
         expect(commands.calls.filter { $0 == "info|-plist|" + volume.uuid }.count == 1, "refresh must extract all fields from a single detail query")
         print("PASS: scan and refresh share one complete structured detail query per volume")
+        let capacity = "-h|" + refreshed.currentMount
+        for source in ["/dev/disk3s1", "/dev/disk99s10", "unknown"] {
+            let data = Data("Filesystem Size Used Avail Capacity\n\(source) 8Gi 6Gi 2Gi 75%\n".utf8)
+            commands.outputs[capacity] = CommandResult(outcome: .exited(0), stdout: data)
+            do {
+                _ = try query.refresh(configured)
+                fatalError("df must identify the same device as diskutil, even if the old directory still exists")
+            } catch VolumeQueryFailure.failed {}
+        }
+        print("PASS: a different or unidentified filesystem cannot supply the configured volume's usage")
         for (name, expectedType) in [("ntfs", "NTFS"), ("hfs", "HFS+"), ("exfat", "exFAT")] {
             let data = fixture("captured-macos27-" + name)
             let raw = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as! [String: Any]
             let uuid = raw["VolumeUUID"] as! String
             let mount = raw["MountPoint"] as! String
+            let device = raw["DeviceIdentifier"] as! String
             let captured = VolumeQuery(execute: { executable, arguments, _ in
                 if executable == "/bin/df" {
                     expect(arguments == ["-h", mount], "captured mount paths must reach usage queries intact")
-                    return CommandResult(outcome: .exited(0), stdout: Data("Filesystem Size Used Avail Capacity\n/dev/disk99s2 2Gi 1Gi 1Gi 50%\n".utf8))
+                    return CommandResult(outcome: .exited(0), stdout: Data("Filesystem Size Used Avail Capacity\n/dev/\(device) 2Gi 1Gi 1Gi 50%\n".utf8))
                 }
                 expect(executable == Constants.diskUtilPath && arguments == ["info", "-plist", uuid], "captured fixture must exercise the normal detail query")
                 return CommandResult(outcome: .exited(0), stdout: data)
@@ -113,6 +124,35 @@ struct VolumeQueryTests {
         let synthesized = VolumeQuery(execute: apfs.run).scan()
         expect(synthesized.issues.isEmpty && synthesized.volumes.map { $0.device } == ["disk21s1"], "APFS synthesized volume must inherit external provenance from its physical store")
         expect(apfs.calls.filter { $0 == "info|-plist|disk21s1" }.count == 1, "APFS supplemental discovery must not repeat detail queries")
+        let apfsUUID = synthesized.volumes[0].uuid
+        expect(VolumeQuery(execute: apfs.run).scan(preselecting: apfsUUID).preselected?.uuid == apfsUUID,
+               "a known external physical store permits APFS preselection")
+        apfs.outputs["info|-plist|disk21s1"] = CommandResult(outcome: .exited(0), stdout: plist([
+            "DeviceIdentifier": "disk21s1", "VolumeUUID": apfsUUID, "FilesystemType": "apfs",
+            "Internal": false, "ParentWholeDisk": "disk21", "APFSContainerReference": "disk21"
+        ]))
+        apfs.outputs["apfs|list|-plist"] = CommandResult(outcome: .exited(0), stdout: plist(["Containers": [[
+            "ContainerReference": "disk21", "PhysicalStores": [], "Volumes": [["DeviceIdentifier": "disk21s1"]]
+        ]]]))
+        let missingStore = VolumeQuery(execute: apfs.run).scan(preselecting: apfsUUID)
+        expect(missingStore.volumes.count == 1 && missingStore.preselected == nil,
+               "the synthesized external flag cannot replace missing physical provenance")
+        apfs.outputs["apfs|list|-plist"] = CommandResult(outcome: .exited(0), stdout: plist(["Containers": [[
+            "ContainerReference": "disk21", "PhysicalStores": [["DeviceIdentifier": "disk20s2"], [:]],
+            "Volumes": [["DeviceIdentifier": "disk21s1"]]
+        ]]]))
+        let partialStores = VolumeQuery(execute: apfs.run).scan(preselecting: apfsUUID)
+        expect(partialStores.volumes.count == 1 && partialStores.preselected == nil,
+               "a known external store cannot establish the location of the missing member")
+        apfs.outputs["apfs|list|-plist"] = CommandResult(outcome: .exited(0), stdout: plist(["Containers": [[
+            "ContainerReference": "disk21", "PhysicalStores": [["DeviceIdentifier": "disk20s2"]],
+            "Volumes": [["DeviceIdentifier": "disk21s1", "APFSVolumeUUID": apfsUUID],
+                        ["DeviceIdentifier": "disk21s2", "APFSVolumeUUID": apfsUUID]]
+        ]]]))
+        apfs.outputs["info|-plist|disk21s2"] = CommandResult(outcome: .exited(1))
+        let apfsClones = VolumeQuery(execute: apfs.run).scan(preselecting: apfsUUID)
+        expect(apfsClones.volumes.count == 1 && apfsClones.preselected == nil,
+               "a failed APFS detail cannot erase a clone reported by apfs list")
         apfs.outputs["apfs|list|-plist"] = CommandResult(outcome: .timedOut)
         let incomplete = VolumeQuery(execute: apfs.run).scan()
         expect(incomplete.issues.contains { $0.failure == .timedOut }, "APFS supplementary query failure must be reported as incomplete scan")
@@ -234,6 +274,24 @@ struct VolumeQueryTests {
             fatalError("two devices with the same UUID cannot confirm a display volume")
         }
         expect(!commands.calls.contains(capacity), "ambiguous volumes must not trigger a capacity query")
+        let conflictingScan = query.scan(preselecting: configured.uuid)
+        expect(conflictingScan.volumes.count == 1 && conflictingScan.preselected == nil,
+               "the manual list can deduplicate but a cloned UUID must not be preselected")
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisksAndPartitions": [
+            ["DeviceIdentifier": "disk99s1", "VolumeUUID": configured.uuid],
+            ["DeviceIdentifier": "disk98s1", "VolumeUUID": configured.uuid.lowercased()]
+        ]]))
+        commands.outputs["info|-plist|disk98s1"] = CommandResult(outcome: .exited(1))
+        let partial = query.scan(preselecting: configured.uuid)
+        expect(partial.volumes.count == 1 && partial.preselected == nil,
+               "a failed detail cannot erase a clone reported by list")
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisks": ["disk99s1", "disk98s1"]]))
+        expect(query.scan(preselecting: configured.uuid).preselected == nil,
+               "a failed detail with no list identity cannot establish uniqueness")
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: fixture("list-single"))
+        expect(query.scan(preselecting: configured.uuid).preselected?.device == "disk99s1", "a unique volume can be preselected")
+        expect(query.scan(addedUUIDs: [configured.uuid], preselecting: configured.uuid).preselected == nil,
+               "a newly configured volume must not be preselected")
         commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist([
             "AllDisksAndPartitions": [["VolumeUUID": configured.uuid]]
         ]))

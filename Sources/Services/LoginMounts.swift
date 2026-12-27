@@ -198,7 +198,12 @@ private extension LoginVolumeDiscovery {
                 } else {
                     actual = readState(of: disk, after: unmount)
                 }
-                let prefix = unmount.success ? "卸载成功；未执行挂载：" : "卸载失败："
+                let prefix: String
+                if !unmount.success {
+                    prefix = "卸载失败："
+                } else {
+                    prefix = actual.canMount ? "卸载成功，未执行挂载。" : "卸载命令返回成功，未执行挂载。"
+                }
                 let result = VolumeOperationResult(operation: .remount, commandSucceeded: false,
                     commandMessage: prefix + reason, queryState: actual.queryState, commandOutcome: unmount.outcome,
                     authorizationDenied: PermissionConfiguration.isAuthorizationDenied(unmount), processExited: unmount.processExited)

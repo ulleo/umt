@@ -25,6 +25,24 @@ enum VolumeQueryFailure: Error, Equatable {
 enum VolumeQueryState: Codable, Equatable {
     case confirmed
     case unconfirmed(reason: String)
+    // Window-only states. Keep the signed helper’s shared model unchanged.
+    #if !UMT_HELPER
+    case offline
+    case connectionChanged
+    case manualRefreshRequired(reason: String)
+    #endif
+
+    var failureMessage: String? {
+        switch self {
+        case .confirmed: return nil
+        case .unconfirmed(let reason): return reason
+        #if !UMT_HELPER
+        case .offline: return VolumeQueryFailure.offline.message
+        case .connectionChanged: return "设备连接或卷状态已变化，请刷新核实"
+        case .manualRefreshRequired(let reason): return reason
+        #endif
+        }
+    }
 }
 
 // MARK: - Disk Info Model
@@ -56,14 +74,17 @@ struct DiskInfo: Identifiable, Codable, Equatable {
     }
     var canMount: Bool { isStateConfirmed && !isMounted }
     var canUnmount: Bool { isStateConfirmed && isMounted }
+    #if !UMT_HELPER
+    var requiresManualRefresh: Bool {
+        if case .manualRefreshRequired = queryState { return true }
+        return isTimeout
+    }
     mutating func markCommandStillRunning() {
-        queryState = .unconfirmed(reason: "命令进程退出尚未确认，请稍后刷新核实再操作")
+        queryState = .manualRefreshRequired(reason: "命令进程退出尚未确认，请稍后刷新核实再操作")
     }
+    #endif
     var statusMessage: String { isStateConfirmed ? (isMounted ? "已挂载" : "未挂载") : "状态未确认" }
-    var queryFailureMessage: String? {
-        if case .unconfirmed(let reason) = queryState { return reason }
-        return nil
-    }
+    var queryFailureMessage: String? { queryState.failureMessage }
 
     var ntfsWriteFailure: String? {
         guard isStateConfirmed, isMounted, fileSystemType.flatMap(VolumeFileSystem.init(name:)) == .ntfs else { return nil }

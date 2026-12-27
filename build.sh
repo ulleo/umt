@@ -25,7 +25,7 @@ while IFS= read -r source; do SWIFT_FILES+=("$source"); done < <(find "$SOURCES_
 echo "🔨 开始编译..."
 
 # Keep UI, editable configuration, login registration and the installer out of the privileged binary.
-swiftc -sdk "$SDK" -target arm64-apple-macos12.0 -O -whole-module-optimization \
+swiftc -sdk "$SDK" -target arm64-apple-macos12.0 -O -whole-module-optimization -DUMT_HELPER \
     "$SCRIPT_DIR/Helper/UMTHelper.swift" \
     "$SOURCES_DIR/Models"/{DiskInfo,DiscoveredVolume,LoginInventory}.swift \
     "$SOURCES_DIR/Utilities"/{Constants,MountPoint}.swift \
@@ -38,6 +38,7 @@ helper_digest="$(/usr/bin/shasum -a 256 < "$STAGING_DIR/umtHelper" | /usr/bin/aw
 [[ "$helper_digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
 printf 'enum BundledHelper { static let sha256 = "%s" }\n' "$helper_digest" > "$STAGING_DIR/BundledHelper.swift"
 swiftc -sdk "$SDK" -target arm64-apple-macos12.0 -O "${SWIFT_FILES[@]}" \
+    -import-objc-header "$SDK/System/Library/Frameworks/IOKit.framework/Headers/storage/nvme/NVMeSMARTLibExternal.h" \
     "$STAGING_DIR/BundledHelper.swift" -o "$STAGING_DIR/umt"
 
 # Publish only after a successful compile; never clear an existing build or app directory.

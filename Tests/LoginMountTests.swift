@@ -888,7 +888,8 @@ struct LoginMountTests {
             expect(queries.count == (exited ? 1 : 0) && login.commands.count == 1 && report.operations.count == 1 &&
                 !report.operations[0].actual.isStateConfirmed && report.operations[0].mountOutcome == nil &&
                 report.operations[0].operation.processExited == exited && report.issues.count == 1 &&
-                report.issues[0].message.contains(exited ? "查询超时" : "进程退出尚未确认"),
+                report.issues[0].message.contains(exited ? "查询超时" : "进程退出尚未确认") &&
+                !report.issues[0].message.contains("卸载成功"),
                 "an unfinished unmount or a timed-out state check must stop without querying again or mounting")
         }
         let login = try Login.forRemount()
@@ -899,7 +900,8 @@ struct LoginMountTests {
         }
         login.launch()
         expect(login.commands.count == 1 && login.infoRequests.isEmpty &&
-            login.reports[0].operations.first?.actual.isTimeout == true,
+            login.reports[0].operations.first?.actual.isTimeout == true &&
+            login.reports[0].issues.first?.message.contains("卸载成功") == false,
             "an inventory timeout after unmount must stop before any further query")
         print("PASS: no extra query after an unfinished unmount or a timeout checking the list or unmounted device")
     }
@@ -991,12 +993,15 @@ struct LoginMountTests {
     }
 
     private static func avoidStaleMountAfterUnmount() throws {
-        for change in ["replacement", "occupied", "removed", "rewritten", "internal", "duplicate", "conflict", "driver gone", "new mount"] {
+        for change in ["still mounted", "invalid mount", "replacement", "occupied", "removed", "rewritten", "internal",
+                       "duplicate", "conflict", "driver gone", "new mount"] {
             let login = try Login.forRemount()
             login.add(b, "disk21s1")
             login.onUnmount = { [unowned login] device in
                 login.details[device]?["MountPoint"] = nil
                 switch change {
+                case "still mounted": login.details[device]?["MountPoint"] = login.originalPath
+                case "invalid mount": login.details[device]?["MountPoint"] = 42
                 case "replacement": login.details[device]?["VolumeUUID"] = b
                 case "occupied": try! Data([1]).write(to: URL(fileURLWithPath: login.remountPath + "/keep"))
                 case "rewritten": try! login.rewriteTargetSpelling()
@@ -1013,13 +1018,15 @@ struct LoginMountTests {
             }
             login.launch()
             let report = login.reports[0]
-            let status = change == "replacement" ? "卷状态未确认" : "未挂载"
+            let status = ["still mounted": login.originalPath, "invalid mount": "卷状态未确认",
+                          "replacement": "卷状态未确认"][change] ?? "未挂载"
             let reason = ["internal": "内置", "duplicate": "UUID 冲突", "conflict": "目标挂载点冲突",
                           "driver gone": "挂载程序", "new mount": "占用", "rewritten": "挂载配置已变化"][change] ?? status
             expect(login.commands.count == 1 && report.operations.count == 1 &&
                 report.operations[0].unmountOutcome == .exited(0) && report.operations[0].mountOutcome == nil &&
                 !report.operations[0].operation.success && report.issues.count == 1 &&
-                ["卸载成功", "未执行挂载", status, reason].allSatisfy(report.issues[0].message.contains),
+                report.issues[0].message.contains("卸载成功") == (status == "未挂载") &&
+                ["未执行挂载", status, reason].allSatisfy(report.issues[0].message.contains),
                 "do not issue a stale mount if the device, directory or configuration changes during unmount: \(change)")
         }
         print("PASS: a successful unmount cannot authorize a replacement device or stale destination")

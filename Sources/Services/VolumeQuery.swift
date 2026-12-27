@@ -55,6 +55,7 @@ struct VolumeScanIssue {
 struct VolumeScanResult {
     var volumes: [DiscoveredVolume] = []
     var issues: [VolumeScanIssue] = []
+    var preselected: DiscoveredVolume?
 }
 
 /// Owns system output formats. All entry points run on a caller's background queue.
@@ -120,8 +121,7 @@ struct VolumeQuery {
                 do {
                     if let issue = inventory.issues.first(where: { $0.device == disk.device }) { throw issue.failure }
                     // The list itself can show a move or a clone even when an info query failed.
-                    guard !inventory.unidentifiedUUIDs.contains(disk.uuid),
-                          !inventory.uuids.contains(where: { $0.key != disk.device && $0.value.contains(disk.uuid) }) else {
+                    guard !inventory.hasConflictingIdentity(disk.uuid, device: disk.device) else {
                         throw VolumeQueryFailure.failed("刷新期间设备已变化或卷 UUID 冲突，请重新刷新")
                     }
                     guard let raw = inventory.details[disk.device] else {
@@ -185,16 +185,18 @@ struct VolumeQuery {
                let usage = recent.usage {
                 result.usage = usage
             } else {
-                result.usage = try usage(at: path)
+                result.usage = try usage(at: path, device: detail.device)
             }
         }
         return result
     }
 
-    func scan(addedUUIDs: Set<String> = []) -> VolumeScanResult {
+    func scan(addedUUIDs: Set<String> = [], preselecting: String? = nil) -> VolumeScanResult {
         var result = VolumeScanResult()
         do {
-            let inventory = try enumerate()
+            // Preselection must rule out a second device with the same UUID.
+            // Use the existing identity checks, keeping ordinary manual scans unchanged.
+            let inventory = try enumerate(confirmingAbsence: preselecting != nil)
             result.issues = inventory.issues
             let added = Set(addedUUIDs.map { $0.uppercased() })
             var seenUUIDs: Set<String> = []
@@ -207,11 +209,18 @@ struct VolumeQuery {
                     guard external else { continue }
                     let detail = try volume(from: raw)
                     guard seenUUIDs.insert(detail.uuid).inserted else { continue }
-                    result.volumes.append(DiscoveredVolume(device: detail.device, uuid: detail.uuid,
+                    let volume = DiscoveredVolume(device: detail.device, uuid: detail.uuid,
                         volumeName: detail.volumeName,
                         size: detail.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "未知容量",
                         isAdded: added.contains(detail.uuid), currentMount: detail.currentMount,
-                        fileSystemType: detail.fileSystemType))
+                        fileSystemType: detail.fileSystemType)
+                    result.volumes.append(volume)
+                    if detail.uuid == preselecting, !volume.isAdded, detail.device == device,
+                       externalAtLogin(device, inventory: inventory) == true,
+                       !inventory.hasConflictingIdentity(detail.uuid, device: device),
+                       inventory.issues.allSatisfy({ $0.failure == .missingUUID && $0.device != device }) {
+                        result.preselected = volume
+                    }
                 } catch let failure as VolumeQueryFailure {
                     result.issues.append(VolumeScanIssue(device: device, failure: failure))
                 } catch { result.issues.append(VolumeScanIssue(device: device, failure: .failed(error.localizedDescription))) }
@@ -230,6 +239,12 @@ struct VolumeQuery {
         var issues: [VolumeScanIssue] = []
         var physicalStores: [String: [String]] = [:]
         var volumeContainers: [String: String] = [:]
+
+        // list and apfs list can expose a clone even when its info query failed.
+        func hasConflictingIdentity(_ uuid: String, device: String) -> Bool {
+            unidentifiedUUIDs.contains(uuid) || (uuids[device]?.count ?? 0) > 1 ||
+                uuids.contains { $0.key != device && $0.value.contains(uuid) }
+        }
     }
 
     struct LoginTiming {
@@ -418,6 +433,13 @@ struct VolumeQuery {
                     if complete {
                         guard let reference = reference else { throw VolumeQueryFailure.malformed("APFS 容器缺少标识") }
                         inventory.physicalStores[reference] = stores
+                        #if !UMT_HELPER
+                        // Strict window scans must not infer the location of a missing
+                        // store from the other stores. Login already checks completeness.
+                        if confirmingAbsence && stores.count != physical.count {
+                            inventory.physicalStores[reference] = nil
+                        }
+                        #endif
                         if !forLogin { stores.forEach(load) }
                     } else {
                         inventory.issues.append(VolumeScanIssue(device: reference, failure: .malformed("APFS 物理存储关系不完整")))
@@ -603,14 +625,17 @@ struct VolumeQuery {
         return result.stdout
     }
 
-    func usage(at mount: String) throws -> String {
+    func usage(at mount: String, device: String) throws -> String {
         let data = try output(executable: "/bin/df", arguments: ["-h", mount])
         guard let output = String(data: data, encoding: .utf8) else { throw VolumeQueryFailure.malformed("卷用量") }
         let lines = output.components(separatedBy: "\n").filter { !$0.isEmpty }
-        if lines.count >= 2 {
-            let parts = lines[1].split(whereSeparator: { $0.isWhitespace })
-            if parts.count >= 5 { return "\(parts[2]) / \(parts[1]) (\(parts[4]))" }
+        guard lines.count >= 2 else { throw VolumeQueryFailure.malformed("卷用量") }
+        let parts = lines[1].split(whereSeparator: { $0.isWhitespace })
+        guard parts.count >= 5 else { throw VolumeQueryFailure.malformed("卷用量") }
+        // After an unmount the directory can still exist and df will report its host filesystem.
+        guard parts[0] == "/dev/" + device else {
+            throw VolumeQueryFailure.failed("无法确认挂载点的空间用量来自同一设备，请刷新核实")
         }
-        throw VolumeQueryFailure.malformed("卷用量")
+        return "\(parts[2]) / \(parts[1]) (\(parts[4]))"
     }
 }

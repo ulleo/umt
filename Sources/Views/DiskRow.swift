@@ -6,7 +6,7 @@ extension DiskInfo {
     }
 
     // Only a definite offline result warrants this label. Timeouts stay unconfirmed.
-    var offline: Bool { queryFailureMessage == VolumeQueryFailure.offline.message }
+    var offline: Bool { queryState == .offline }
     var stateLabel: String { offline ? "离线" : statusMessage }
     var stateColor: Color {
         if offline { return .secondary }
