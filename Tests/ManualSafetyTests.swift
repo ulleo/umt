@@ -50,7 +50,7 @@ private final class Fixture {
                 return CommandResult(outcome: .exited(0), stdout: data)
             }
             if executable == "/bin/df" {
-                return CommandResult(outcome: .exited(0), stdout: Data("header\nfake 2 1 1 50%\n".utf8))
+                return CommandResult(outcome: .exited(0), stdout: Data("header\n/dev/\(device) 2 1 1 50%\n".utf8))
             }
             precondition(executable == "/usr/bin/sudo")
             if args.contains("-ll") {
@@ -198,7 +198,7 @@ struct ManualSafetyTests {
                 }
             }
             let result = f.perform(.remount, in: manager)
-            precondition(!result.success && result.message.contains("卸载成功") &&
+            precondition(!result.success && result.message.contains("卸载命令返回成功") && !result.message.contains("卸载成功") &&
                          f.requests == [["-n", "-k", "--", MountPolicy.executable, "remount-unmount", f.uuid, "disk90s1", "exFAT", f.target.path, f.originalPath]],
                          "do not mount a replacement device or use a changed configuration after unmount")
         }

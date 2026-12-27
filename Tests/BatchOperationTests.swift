@@ -16,6 +16,7 @@ private func refresh(_ manager: DiskManager) {
 
 @main
 struct BatchOperationTests {
+    @MainActor
     static func main() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -51,6 +52,28 @@ struct BatchOperationTests {
         expect(result?.message.contains("First") == true && result?.message.contains("mount refused") == true && result?.message.contains("状态未确认") == true, "summary must identify every failure and skipped reason")
         expect(!manager.isBatchOperating && manager.batchResult == result, "finished batch must publish its result before releasing busy")
         print("PASS: batch continues after failure and summarizes successes, failures and unknown skips")
+
+        func attached(_ id: UInt64) -> ExternalInventory {
+            let volume = DriveVolume(device: "disk99s1", uuid: uuids[1], name: "Second", kind: "hfs", mounted: true)
+            return ExternalInventory([ExternalDrive(id: id, device: "disk99", product: "Disk", size: 1000,
+                                                    solidState: nil, connection: "USB", volumes: [volume])])
+        }
+        manager.reconcileConnections(attached(1))
+        manager.reconcileConnections(ExternalInventory([]))
+        expect(!manager.disks[1].isStateConfirmed, "a removed drive must immediately invalidate the configured volume")
+        manager.reconcileConnections(attached(2))
+        expect(!manager.disks[1].canUnmount, "reconnecting does not confirm the old mount")
+        let before = commands
+        var rejected: VolumeOperationResult?
+        manager.performOperation(uuid: uuids[1], operation: .unmount) { rejected = $0 }
+        expect(rejected?.success == false && commands == before, "reject a stale unmount before issuing any command")
+        var disconnected: BatchOperationResult?
+        manager.performBatch(operation: .unmount) { disconnected = $0 }
+        waitUntil("batch after hot-plug must complete") { disconnected != nil }
+        expect(disconnected?.items[1].status == .skipped && disconnected?.items[1].message.contains("状态未确认") == true,
+               "batch must explain a skipped unverified volume")
+        expect(commands == before && manager.disks[1].canUnmount, "only the final volume query may restore eligibility")
+        print("PASS: unplug and reattach block stale single and batch operations until verified")
         try "\(uuids[0]):\(target)/single\n".write(to: config, atomically: true, encoding: .utf8)
         var singleMounted = false
         var singleCommands = 0

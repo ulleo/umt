@@ -16,6 +16,7 @@ private func refresh(_ manager: DiskManager) {
 
 @main
 struct OperationTests {
+    @MainActor
     static func main() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,6 +69,21 @@ struct OperationTests {
         waitUntil("refresh deferred by an operation must resume") { deferredRefreshFinished }
         expect(!manager.isLoading && manager.disks[0].isMounted, "resumed refresh must retain verified current state")
         print("PASS: case-insensitive single-volume operation owns canonical busy, verification and duplicate rejection")
+        let volume = DriveVolume(device: "disk99s1", uuid: uuid, name: "Test", kind: "hfs", mounted: true)
+        manager.reconcileConnections(ExternalInventory([
+            ExternalDrive(id: 1, device: "disk99", product: "Disk", size: 1000, solidState: nil, connection: "USB", volumes: [volume])
+        ]))
+        gateQuery = true
+        var interrupted: VolumeOperationResult?
+        manager.performOperation(uuid: uuid, operation: .unmount) { interrupted = $0 }
+        expect(queryStarted.wait(timeout: .now() + 2) == .success, "unmount verification must begin")
+        manager.reconcileConnections(ExternalInventory([]))
+        gateQuery = false
+        releaseQuery.signal()
+        waitUntil("interrupted verification must finish") { interrupted != nil }
+        expect(interrupted?.success == false && manager.disks[0].queryState == .connectionChanged,
+               "a command verification from a disconnected device cannot restore stale actions")
+        print("PASS: disconnect blocks stale command verification")
         var delayedQueries = 0
         var delayedCommands = 0
         let delayed = DiskManager(configURL: config, queryDisk: { disk in
@@ -91,6 +107,7 @@ struct OperationTests {
         print("PASS: delayed driver completion polls state without repeating the command")
         var steps: [VolumeOperation] = []
         var failUnmount = true
+        var keepMounted = true
         var mounted = true
         let remountManager = DiskManager(configURL: config, queryDisk: { disk in
             var result = disk
@@ -102,7 +119,7 @@ struct OperationTests {
         }, executeOperation: { operation, _ in
             steps.append(operation)
             if operation == .unmount && failUnmount { return (false, "volume busy") }
-            if operation == .unmount { mounted = false; return (true, "unmounted") }
+            if operation == .unmount { mounted = keepMounted; return (true, "unmounted") }
             return (false, "mount refused")
         })
         refresh(remountManager)
@@ -111,6 +128,14 @@ struct OperationTests {
         waitUntil("failed unmount must finish verification") { remounted != nil }
         expect(steps == [.unmount] && remounted?.commandSucceeded == false && remountManager.disks[0].isMounted, "failed unmount must stop remount and publish verified mounted state")
         failUnmount = false
+        steps.removeAll()
+        remounted = nil
+        remountManager.performOperation(uuid: uuid, operation: .remount) { remounted = $0 }
+        waitUntil("an ineffective unmount must finish verification") { remounted != nil }
+        expect(remountManager.disks[0].canUnmount && remounted?.success == false &&
+               remounted?.message.contains("卸载成功") == false && remounted?.message.contains("mount refused") == true,
+               "a successful command cannot prove that the original mount went away")
+        keepMounted = false
         steps.removeAll()
         remounted = nil
         remountManager.performOperation(uuid: uuid, operation: .remount) { remounted = $0 }

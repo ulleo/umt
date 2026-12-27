@@ -21,12 +21,13 @@ struct NTFSVerificationTests {
         var steps = [VolumeOperation]()
         var calls = [String]()
         func loadedManager(_ observations: [[String: Any]], remount: Bool = false, timeout: TimeInterval = 0,
-                           usageTimeout: Bool = false, infoTimeout: Bool = false,
+                           usageTimeout: Bool = false, usageDevice: String? = nil, infoTimeout: Bool = false,
                            lateInfo: Bool = false,
                            onFirstUsage: (() -> Void)? = nil) -> DiskManager {
             steps = []
             calls = []
             var index = 0
+            var device = "disk99s1"
             let manager = DiskManager(configURL: config, executeOperation: { operation, _ in
                 steps.append(operation)
                 return (true, "ok")
@@ -41,7 +42,8 @@ struct NTFSVerificationTests {
                         if calls.filter({ $0 == "df" }).count == 1 { onFirstUsage?() }
                         if usageTimeout { return CommandResult(outcome: .timedOut) }
                     }
-                    return CommandResult(outcome: .exited(0), stdout: Data("Filesystem Size Used Avail Capacity\n/dev/disk99s1 2Gi 1Gi 1Gi 50%\n".utf8))
+                    let sample = "Filesystem Size Used Avail Capacity\n/dev/\(usageDevice ?? device) 2Gi 1Gi 1Gi 50%\n"
+                    return CommandResult(outcome: .exited(0), stdout: Data(sample.utf8))
                 }
                 precondition(executable == Constants.diskUtilPath && args == ["info", "-plist", uuid])
                 var raw: [String: Any] = ["DeviceIdentifier": "disk99s1", "VolumeUUID": uuid,
@@ -59,6 +61,7 @@ struct NTFSVerificationTests {
                     raw.merge(observations[min(index, observations.count - 1)]) { _, new in new }
                     index += 1
                 }
+                device = raw["DeviceIdentifier"] as! String
                 let data = try! PropertyListSerialization.data(fromPropertyList: raw, format: .xml, options: 0)
                 return CommandResult(outcome: .exited(0), stdout: data)
             }, operationVerificationTimeout: timeout)
@@ -98,6 +101,15 @@ struct NTFSVerificationTests {
         }
         precondition(delayed.disks[0].usage == "1Gi / 2Gi (50%)")
         print("PASS: three NTFS state checks and one final capacity query after a single mount")
+
+        let disappeared = loadedManager([["Writable": true]], usageDevice: "disk3s1")
+        result = nil
+        disappeared.performOperation(uuid: uuid, operation: .mount) { result = $0 }
+        waitUntil { result != nil }
+        precondition(result?.commandSucceeded == true && result?.success == false)
+        precondition(!disappeared.disks[0].isStateConfirmed && disappeared.disks[0].usage == nil)
+        precondition(steps == [.mount] && calls == ["info", "df"])
+        print("PASS: the host filesystem at the target cannot confirm a mount that disappeared after diskutil")
 
         let pending = loadedManager([["Writable": true]])
         var refreshed = false

@@ -156,7 +156,11 @@ struct OperationCommandTests {
                !stillRunning.disk.isStateConfirmed && !stillRunning.disk.canMount && !stillRunning.disk.canUnmount,
                "a snapshot cannot authorize a retry while the timed-out mount may still be running")
         print("PASS: launch, nonzero, sudo diagnostics and timeout failures preserve causes and verified state")
-        let pending = DiskManager(configURL: config, queryDisk: { disk in
+        let legacy = directory.appendingPathComponent("legacy.conf")
+        try "\(uuid):~/\(target.lastPathComponent)\n".write(to: legacy, atomically: true, encoding: .utf8)
+        var lookupFailure: VolumeQueryFailure?
+        let pending = DiskManager(configURL: legacy, queryDisk: { disk in
+            if let lookupFailure { throw lookupFailure }
             var result = disk
             result.device = "disk99s1"
             result.fileSystemType = "exFAT"
@@ -176,10 +180,30 @@ struct OperationCommandTests {
         expect(pending.operationResults[uuid]?.processExited == false && !pending.disks[0].isStateConfirmed &&
                !pending.disks[0].canMount && !pending.disks[0].canUnmount,
                "a refresh queued before timeout must not authorize a retry")
+        expect(pending.disks[0].requiresManualRefresh, "the saved spelling of a path cannot clear the command exit guard")
+        refreshed = false
+        pending.loadConfig(recheckStopped: false) { refreshed = true }
+        waitUntil("opening a second window should finish") { refreshed }
+        expect(pending.disks[0].requiresManualRefresh, "a new window cannot retry a stopped command")
+        lookupFailure = .failed("无法核实卷状态")
+        refreshed = false
+        pending.loadConfig { refreshed = true }
+        waitUntil("manual lookup failure must be reported") { refreshed }
+        lookupFailure = nil
+        refreshed = false
+        pending.loadConfig(recheckStopped: false) { refreshed = true }
+        waitUntil("reloading configuration must respect an unsuccessful manual lookup") { refreshed }
+        expect(pending.disks[0].requiresManualRefresh && pending.disks[0].queryFailureMessage?.hasPrefix("无法核实卷状态") == true,
+               "only a confirmed state can lift the retry block")
         refreshed = false
         pending.loadConfig { refreshed = true }
         waitUntil("a new refresh after timeout must complete") { refreshed }
         expect(pending.disks[0].canMount, "a later refresh can confirm the volume is still unmounted")
+        var reconnected = pending.disks[0]
+        reconnected.queryState = .connectionChanged
+        expect(pending.operationResults[uuid]?.processExited == false &&
+               ExternalInventory([]).needsVolumeRefresh(reconnected, configured: pending.disks),
+               "a verified refresh ends the retry block without removing the previous operation's diagnostics")
         print("PASS: only a new refresh after timeout can confirm the volume state")
         let unmounted = exercise(config: config, uuid: uuid, target: target, operation: .unmount,
             commandResults: [CommandResult(outcome: .exited(0))], mountedAfter: false)

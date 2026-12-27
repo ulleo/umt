@@ -1,9 +1,10 @@
 import SwiftUI
 
 struct AddDiskSheet: View {
-    @Binding var uuid: String
-    @Binding var mountPoint: String
-    let onSave: () -> (success: Bool, message: String)
+    let preselection: String?
+    let onSave: (String, String) -> (success: Bool, message: String)
+    @State private var uuid = ""
+    @State private var mountPoint = ""
     let onCancel: () -> Void
     let addedUUIDs: Set<String>
 
@@ -21,14 +22,15 @@ struct AddDiskSheet: View {
             mountPoint: $mountPoint,
             actualMountPoint: discoveredVolumes.first { $0.id == selectedDiskID }?.currentMount,
             canSave: !uuid.isEmpty,
-            onSave: onSave, onCancel: onCancel
+            onSave: { onSave(uuid, mountPoint) }, onCancel: onCancel
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("外置卷").font(.headline)
                     Spacer()
-                    Button(action: loadVolumes) {
+                    Button { scanVolumes() } label: {
                         Label("重新扫描", systemImage: "arrow.clockwise")
+                            .buttonHitArea()
                     }
                     .buttonStyle(.link)
                     .disabled(isLoading)
@@ -69,6 +71,7 @@ struct AddDiskSheet: View {
                         enteringUUID = true
                     } label: {
                         Label("手动输入 UUID", systemImage: "keyboard")
+                            .buttonHitArea()
                     }
                     .buttonStyle(.link)
                 }
@@ -84,7 +87,7 @@ struct AddDiskSheet: View {
                     }
             }
         }
-        .onAppear(perform: loadVolumes)
+        .onAppear { scanVolumes(preselect: preselection) }
     }
 
     @ViewBuilder private var volumeList: some View {
@@ -103,39 +106,57 @@ struct AddDiskSheet: View {
                     .foregroundColor(.secondary)
             }
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(discoveredVolumes) { disk in
-                        if disk.id != discoveredVolumes.first?.id { Divider() }
-                        DiskListItem(disk: disk, isSelected: selectedDiskID == disk.id) { currentMount in
-                            guard !isSelecting && !disk.isAdded else { return }
-                            isSelecting = true
-                            selectedDiskID = disk.id
-                            uuid = disk.uuid
-                            // A scan can finish after the user has already typed a destination.
-                            // Keep that input and never suggest a system mount under /Volumes.
-                            if mountPoint.isEmpty || mountPoint == suggestedTarget {
-                                suggestedTarget = currentMount.hasPrefix(NSHomeDirectory() + "/") ? currentMount : ""
-                                mountPoint = suggestedTarget
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(discoveredVolumes) { disk in
+                            if disk.id != discoveredVolumes.first?.id { Divider() }
+                            DiskListItem(disk: disk, isSelected: selectedDiskID == disk.id) { currentMount in
+                                guard !isSelecting && !disk.isAdded else { return }
+                                isSelecting = true
+                                selectedDiskID = disk.id
+                                uuid = disk.uuid
+                                // A scan can finish after the user has already typed a destination.
+                                // Keep that input and never suggest a system mount under /Volumes.
+                                if mountPoint.isEmpty || mountPoint == suggestedTarget {
+                                    suggestedTarget = currentMount.hasPrefix(NSHomeDirectory() + "/") ? currentMount : ""
+                                    mountPoint = suggestedTarget
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { isSelecting = false }
                             }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { isSelecting = false }
+                            .id(disk.id)
                         }
+                    }
+                }
+                .onAppear {
+                    guard let target = selectedDiskID else { return }
+                    DispatchQueue.main.async {
+                        guard selectedDiskID == target else { return }
+                        reader.scrollTo(target, anchor: .center)
                     }
                 }
             }
         }
     }
 
-    func loadVolumes() {
+    private func scanVolumes(preselect: String? = nil) {
         isLoading = true
         scanIssues = []
         selectedDiskID = nil
         DispatchQueue.global().async {
-            let scan = VolumeQuery().scan(addedUUIDs: addedUUIDs)
+            let scan = VolumeQuery().scan(addedUUIDs: addedUUIDs, preselecting: preselect)
             DispatchQueue.main.async {
                 self.discoveredVolumes = scan.volumes
                 self.scanIssues = scan.issues.map { $0.message }
                 self.isLoading = false
+                if preselect != nil, uuid.isEmpty {
+                    if let volume = scan.preselected {
+                        selectedDiskID = volume.uuid
+                        uuid = volume.uuid
+                    } else {
+                        scanIssues.append("未能确认所选的卷，请重新选择。")
+                    }
+                }
             }
         }
     }

@@ -41,6 +41,7 @@ private final class ControlledQuery {
 
 @main
 struct RefreshRaceTests {
+    @MainActor
     static func main() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -110,5 +111,158 @@ struct RefreshRaceTests {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         expect(completed == 6, "every waiter must complete exactly once across invalidation and recovery")
         print("PASS: refresh recovers after read failure and completes every waiter exactly once")
+
+        func attached(_ id: UInt64) -> ExternalInventory {
+            let volume = DriveVolume(device: "disk99s1", uuid: uuid, name: "Data", kind: "ntfs", mounted: true)
+            return ExternalInventory([ExternalDrive(id: id, device: "disk99", product: "Disk", size: 1000,
+                                                    solidState: nil, connection: "USB", volumes: [volume])])
+        }
+        manager.reconcileConnections(attached(1))
+        manager.loadConfig { completed += 1 }
+        waitUntil("refresh should begin before removal") { query.requests.count == 8 }
+        manager.reconcileConnections(ExternalInventory([]))
+        manager.reconcileConnections(attached(2))
+        query.release(7)
+        waitUntil("stale refresh must complete") { completed == 7 }
+        expect(manager.disks[0].queryState == .connectionChanged, "a pre-removal query cannot restore eligibility after reconnect")
+        manager.loadConfig { completed += 1 }
+        waitUntil("a fresh request should verify the new attachment") { query.requests.count == 9 }
+        manager.reconcileConnections(ExternalInventory([]))
+        query.release(8)
+        waitUntil("second removal must finish without reusing the old result") { completed == 8 }
+        expect(!manager.disks[0].canUnmount, "a second removal while still unconfirmed invalidates the query")
+        let earlier = DispatchTime.now()
+        manager.reconcileConnections(attached(3))
+        manager.loadConfig { completed += 1 }
+        waitUntil("a subsequent query should start") { query.requests.count == 10 }
+        query.release(9)
+        waitUntil("fresh request must complete") { completed == 9 }
+        expect(manager.disks[0].canUnmount, "a fresh volume query restores eligibility")
+        let accepted = manager.reconcileConnections(ExternalInventory([]), scanStarted: earlier)
+        expect(accepted == attached(3) && manager.disks[0].canUnmount, "a late scan from another window must not detach the new drive")
+        print("PASS: disconnect invalidates the in-flight result without initiating another query")
+
+        let firstLoad = DiskManager(configURL: config, queryDisk: query.query)
+        firstLoad.loadConfig { completed += 1 }
+        waitUntil("first refresh must start") { query.requests.count == 11 }
+        let unreadable = ExternalDrive(id: 8, device: "disk98", product: "Other", size: 1000,
+                                       solidState: nil, connection: "USB")
+        let partial = ExternalInventory(attached(4).drives + [unreadable])
+        firstLoad.reconcileConnections(partial)
+        firstLoad.reconcileConnections(ExternalInventory([unreadable]))
+        query.release(10)
+        waitUntil("first refresh must finish") { completed == 10 }
+        expect(!firstLoad.disks[0].canUnmount, "removal before the first publication invalidates the pending result")
+        firstLoad.reconcileConnections(partial)
+        firstLoad.loadConfig { completed += 1 }
+        waitUntil("refresh after reconnect must start") { query.requests.count == 12 }
+        query.release(11)
+        waitUntil("volume query may independently confirm the connected drive") { completed == 11 }
+        expect(firstLoad.disks[0].canUnmount, "a confirmed volume remains operable while connected")
+        firstLoad.reconcileConnections(ExternalInventory([unreadable]))
+        expect(!firstLoad.disks[0].canUnmount, "a different unreadable drive must not hide a physical removal")
+        print("PASS: initial queries cannot restore a removed drive even with other incomplete volume lists")
+
+        let offlineQuery = ControlledQuery(directory: directory)
+        let reconnect = DiskManager(configURL: config, queryDisk: { disk in
+            _ = offlineQuery.query(disk)
+            throw VolumeQueryFailure.offline
+        })
+        reconnect.loadConfig { completed += 1 }
+        waitUntil("initial offline query must start") { offlineQuery.requests.count == 1 }
+        reconnect.reconcileConnections(attached(5))
+        offlineQuery.release(0)
+        waitUntil("overlapping offline query must finish") { completed == 12 }
+        expect(reconnect.disks[0].queryState == .connectionChanged, "a late offline result cannot override a new attachment")
+        reconnect.loadConfig { completed += 1 }
+        waitUntil("a new independent refresh should begin") { offlineQuery.requests.count == 2 }
+        offlineQuery.release(1)
+        waitUntil("fresh offline query must finish") { completed == 13 }
+        reconnect.reconcileConnections(attached(5))
+        expect(reconnect.disks[0].queryState == .offline, "a repeated snapshot cannot undo a later offline query")
+        reconnect.reconcileConnections(ExternalInventory([]))
+        reconnect.reconcileConnections(partial)
+        expect(reconnect.disks[0].queryState == .offline, "incomplete ownership must not suggest reconnection")
+        reconnect.reconcileConnections(attached(4))
+        expect(reconnect.disks[0].queryState == .connectionChanged, "the first unique ownership confirms reconnection")
+        print("PASS: reconnect invalidates stale offline results only after unique ownership is established")
+
+        let lateFirstScan = DiskManager(configURL: config, queryDisk: { disk in
+            _ = offlineQuery.query(disk)
+            throw VolumeQueryFailure.offline
+        })
+        let earlierScan = DispatchTime.now()
+        lateFirstScan.loadConfig()
+        waitUntil("newer offline query began") { offlineQuery.requests.count == 3 }
+        lateFirstScan.reconcileConnections(attached(5), scanStarted: earlierScan)
+        offlineQuery.release(2)
+        waitUntil("newer offline query completed") { !lateFirstScan.isLoading }
+        expect(lateFirstScan.disks[0].queryState == .offline, "an earlier scan cannot establish reconnection")
+        expect(lateFirstScan.latestScan?.inventory.drives.first?.mountState == .unknown,
+               "late first sighting must not keep a stale mount")
+
+        let events = ControlledQuery(directory: directory)
+        let active = DiskManager(configURL: config, queryDisk: events.query)
+        func mountSnapshot(_ mounted: Bool, _ path: String? = nil) -> ExternalInventory {
+            var drive = attached(1).drives[0]
+            drive.volumes = [DriveVolume(device: "disk99s1", uuid: uuid, name: "Data", kind: "ntfs", mounted: mounted,
+                                         mount: path.map { DriveMount(path: $0, writable: true) })]
+            return ExternalInventory([drive])
+        }
+        active.reconcileConnections(mountSnapshot(true))
+        active.loadConfig()
+        waitUntil("initial mounted query") { events.requests.count == 1 }
+        events.release(0)
+        waitUntil("initial mounted state") { !active.isLoading }
+        expect(active.disks[0].canUnmount, "initial mounted disk")
+        active.reconcileConnections(mountSnapshot(false))
+        expect(!active.disks[0].canUnmount && !active.disks[0].canMount, "external unmount invalidates old actions")
+        active.loadConfig()
+        waitUntil("overlap mount change") { events.requests.count == 2 }
+        active.reconcileConnections(mountSnapshot(true))
+        active.reconcileConnections(mountSnapshot(false))
+        var lostList = attached(1).drives[0]
+        lostList.volumes = nil
+        active.reconcileConnections(ExternalInventory([lostList]))
+        events.release(1)
+        waitUntil("old query finished") { !active.isLoading }
+        expect(!active.disks[0].canUnmount, "an older query cannot undo a new unmount")
+        active.reconcileConnections(mountSnapshot(true))
+        active.loadConfig()
+        waitUntil("independent query") { events.requests.count == 3 }
+        events.release(2)
+        waitUntil("restored mounted disk") { !active.isLoading }
+        expect(active.disks[0].canUnmount, "independent recheck restores actions")
+        active.reconcileConnections(mountSnapshot(true, "/Volumes/New"))
+        expect(!active.disks[0].canUnmount && events.requests.count == 3, "a new location invalidates without any retries")
+        print("PASS: same-attachment mount changes invalidate stale volume actions without new commands")
+
+        var remaining = attached(1).drives[0]
+        remaining.volumes = [DriveVolume(device: "disk99s2", uuid: UUID().uuidString, name: "Other",
+                                         kind: "hfs", mounted: false)]
+        active.loadConfig()
+        waitUntil("query while the old member is present") { events.requests.count == 4 }
+        active.reconcileConnections(mountSnapshot(false))
+        active.reconcileConnections(ExternalInventory([remaining]))
+        events.release(3)
+        waitUntil("query after one member disappeared") { !active.isLoading }
+        expect(!active.disks[0].canUnmount, "another member must not erase the unmount observation")
+        active.reconcileConnections(mountSnapshot(true))
+        active.loadConfig()
+        waitUntil("independent query after return") { events.requests.count == 5 }
+        events.release(4)
+        waitUntil("confirmed mount after return") { !active.isLoading }
+        expect(active.disks[0].canUnmount, "fresh query can restore the volume")
+        let startedBeforeQuery = DispatchTime.now()
+        active.loadConfig()
+        waitUntil("newer query is still pending") { events.requests.count == 6 }
+        active.reconcileConnections(ExternalInventory([remaining]), scanStarted: startedBeforeQuery)
+        expect(!active.disks[0].canUnmount, "a pending query cannot keep the disappeared member operable")
+        events.release(5)
+        waitUntil("independent verification after an earlier scan") { !active.isLoading }
+        expect(active.disks[0].canUnmount, "the later query can still confirm the volume")
+        active.reconcileConnections(ExternalInventory([remaining]))
+        expect(!active.disks[0].canUnmount, "a disappeared member must lose actions on the same drive")
+        print("PASS: disappearance of a single member invalidates both current and pending observations")
     }
 }

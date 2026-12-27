@@ -5,10 +5,14 @@ struct VolumeDetail: View {
     let operating: Bool
     let batch: Bool
     let result: VolumeOperationResult?
+    let openFolder: (MountedFolder) -> Void
     let onOperation: (VolumeOperation) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
     let showSettings: () -> Void
+    let drive: ExternalDrive?
+    let location: String?
+    let showDrive: (ExternalDrive) -> Void
 
     private var metadata: String {
         guard disk.hasConfirmedInformation else { return "名称取自目标文件夹" }
@@ -54,13 +58,21 @@ struct VolumeDetail: View {
                     Text("挂载信息").font(.system(size: 15, weight: .semibold))
                     VStack(spacing: 0) {
                         infoRow("target", "目标挂载点", disk.mountPoint) {
-                            Button("编辑", action: onEdit).buttonStyle(.link)
+                            Button(action: onEdit) { Text("编辑").buttonHitArea() }
+                                .buttonStyle(.link)
                                 .disabled(operating || batch).accessibilityLabel("编辑目标挂载点")
                         }
                         Divider()
                         infoRow("folder", disk.isStateConfirmed || !disk.hasConfirmedInformation ? "实际挂载点" : "上次挂载点",
                                 actualMount, muted: !disk.canUnmount) {
-                            EmptyView()
+                            if let folder = MountedFolder(disk, drive: drive) {
+                                OpenMountedFolderButton(folder: folder, action: openFolder)
+                                    .disabled(operating || batch)
+                            } else if disk.canUnmount {
+                                Button {} label: { Text("打开").buttonHitArea() }
+                                    .buttonStyle(.link).disabled(true)
+                                    .help("无法核实卷与硬盘的对应关系，请刷新外置硬盘。")
+                            }
                         }
                         Divider()
                         infoRow("number", "卷 UUID", disk.uuid) {
@@ -68,7 +80,9 @@ struct VolumeDetail: View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(disk.uuid, forType: .string)
                             } label: {
-                                Image(systemName: "doc.on.doc").frame(width: 26)
+                                Image(systemName: "doc.on.doc")
+                                    .frame(width: 36, height: 36)
+                                    .buttonSurface()
                             }
                             .buttonStyle(.plain).foregroundColor(.secondary)
                             .help("复制卷 UUID").accessibilityLabel("复制卷 UUID")
@@ -78,6 +92,26 @@ struct VolumeDetail: View {
                     .background(Color.secondary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.17)))
                 }
+                if let drive = drive {
+                    Button { showDrive(drive) } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "externaldrive").foregroundColor(.blue)
+                            Text("所在硬盘").foregroundColor(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(drive.name).lineLimit(1).truncationMode(.middle)
+                                if let location = location {
+                                    Text(location).font(.caption).foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            Text(drive.capacity).foregroundColor(.secondary)
+                            Image(systemName: "chevron.right").foregroundColor(.secondary)
+                        }
+                        .padding(14)
+                        .background(Color.secondary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                        .buttonSurface(cornerRadius: 12)
+                    }.buttonStyle(.plain)
+                }
                 if let result = result {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("上次操作").font(.headline)
@@ -85,7 +119,8 @@ struct VolumeDetail: View {
                             .foregroundColor(result.success ? .secondary : .orange)
                             .textSelection(.enabled)
                         if result.authorizationDenied {
-                            Button("检查挂载授权", action: showSettings).buttonStyle(.link)
+                            Button(action: showSettings) { Text("检查挂载授权").buttonHitArea() }
+                                .buttonStyle(.link)
                         }
                     }
                 }
@@ -118,11 +153,12 @@ struct VolumeDetail: View {
             } else if disk.canMount || remount {
                 Button { onOperation(remount ? .remount : .mount) } label: {
                     Label(remount ? "重新挂载" : "挂载", systemImage: remount ? "arrow.triangle.2.circlepath" : "externaldrive")
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
             } else if disk.canUnmount {
                 Button { onOperation(.unmount) } label: {
-                    Label("卸载", systemImage: "eject.fill")
+                    Label("卸载", systemImage: "eject.fill").contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered).controlSize(.large)
             }
@@ -133,8 +169,10 @@ struct VolumeDetail: View {
                 Button("移除挂载配置…", role: .destructive, action: onDelete)
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 19))
+                    .frame(width: 30, height: 30)
+                    .buttonSurface()
             }
-            .menuStyle(.borderlessButton)
+            .actionMenuStyle()
             .menuIndicator(.hidden)
             .help("更多操作").accessibilityLabel("更多操作")
         }
@@ -154,6 +192,20 @@ struct VolumeDetail: View {
             trailing().fixedSize()
         }
         .frame(minHeight: 52)
+    }
+}
+
+struct OpenMountedFolderButton: View {
+    let folder: MountedFolder
+    let action: (MountedFolder) -> Void
+
+    var body: some View {
+        Button { action(folder) } label: { Text("打开").buttonHitArea() }
+            .buttonStyle(.link)
+            .fixedSize()
+            .help("在 Finder 中打开 " + folder.path)
+            .accessibilityLabel("在 Finder 中打开实际挂载点")
+            .accessibilityValue(folder.path)
     }
 }
 

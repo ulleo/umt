@@ -28,6 +28,8 @@ struct OperationNoticeView: View {
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .foregroundColor(.secondary)
+                    .frame(width: 28, height: 28)
+                    .buttonSurface()
             }
             .buttonStyle(.plain)
             .help("关闭通知")

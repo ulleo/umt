@@ -71,6 +71,20 @@ struct NTFSInstallation {
         components.allSatisfy { (try? verifiedBytes(at: $0.path, expected: $0.sourceSHA256)) != nil }
     }
 
+    // Settings checks only file metadata. Installation verifies the bytes separately.
+    static func hasManagedFiles(in directory: String = MountPolicy.directory) -> Bool {
+        let folder = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard folder >= 0 else { return false }
+        defer { close(folder) }
+        return NTFSDriver.files.allSatisfy { name in
+            var info = stat()
+            let required = name.hasSuffix(".dylib") ? R_OK : R_OK | X_OK
+            return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+                info.st_mode & S_IFMT == S_IFREG && info.st_size > 0 &&
+                faccessat(folder, name, required, AT_SYMLINK_NOFOLLOW) == 0
+        }
+    }
+
     // Pin the relocated files independently of the current Homebrew installation.
     static let preparedDigests = Dictionary(uniqueKeysWithValues: components.map {
         (URL(fileURLWithPath: $0.path).lastPathComponent, $0.preparedSHA256)

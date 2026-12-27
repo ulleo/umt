@@ -64,7 +64,7 @@ struct VolumeOperationResult: Equatable {
         if let verificationFailure = verificationFailure {
             return "命令返回成功，但" + verificationFailure
         }
-        if case .unconfirmed(let reason) = queryState {
+        if let reason = queryState.failureMessage {
             return (commandSucceeded ? "命令返回成功" : commandMessage) + "；状态未确认：" + reason
         }
         return commandMessage

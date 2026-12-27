@@ -29,7 +29,9 @@ struct NTFSInstallationTests {
         // refuses symlinked components before starting the script.
         let physical = realpath(directory.path, nil)!
         defer { free(physical) }
-        try simulatedWrapper(in: URL(fileURLWithPath: String(cString: physical)))
+        let root = URL(fileURLWithPath: String(cString: physical))
+        try managedFiles(in: root)
+        try simulatedWrapper(in: root)
         guard ProcessInfo.processInfo.environment["UMT_TEST_LOCAL_DRIVER"] == "1" else { return }
         guard NTFSInstallation.supported else {
             precondition((try? NTFSInstallation.prepare(in: directory)) == nil)
@@ -73,6 +75,40 @@ struct NTFSInstallationTests {
         }
         precondition((try? NTFSInstallation.prepare(in: directory)) == nil, "不能覆盖已有文件")
         print("PASS: verified Homebrew mount_ntfs and relocated signed NTFS driver copies")
+    }
+
+    static func managedFiles(in directory: URL) throws {
+        let manager = FileManager.default
+        let folder = directory.appendingPathComponent("managed")
+        func detected() -> Bool { NTFSInstallation.hasManagedFiles(in: folder.path) }
+        precondition(!detected())
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in NTFSDriver.files {
+            precondition(!detected(), "a partial driver copy cannot establish that all files are present")
+            let file = folder.appendingPathComponent(name)
+            try Data([1]).write(to: file)
+            try manager.setAttributes([.posixPermissions: name.hasSuffix(".dylib") ? 0o644 : 0o755], ofItemAtPath: file.path)
+        }
+        precondition(detected(), "settings checks metadata without launching or hashing the simulated driver")
+        let alias = directory.appendingPathComponent("alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: folder)
+        precondition(!NTFSInstallation.hasManagedFiles(in: alias.path))
+        for name in ["mount_ntfs", "ntfs-3g"] {
+            let file = folder.appendingPathComponent(name)
+            try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+            precondition(!detected(), "both programs must be executable")
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        let library = folder.appendingPathComponent("libintl.8.dylib")
+        try Data().write(to: library)
+        precondition(!detected())
+        try manager.removeItem(at: library)
+        try manager.createSymbolicLink(at: library, withDestinationURL: folder.appendingPathComponent("ntfs-3g"))
+        precondition(!detected())
+        try manager.removeItem(at: library)
+        try manager.createDirectory(at: library, withIntermediateDirectories: false)
+        precondition(!detected())
+        print("PASS: settings requires all managed NTFS files and rejects links, empty files and directories")
     }
 
     static func simulatedWrapper(in directory: URL) throws {

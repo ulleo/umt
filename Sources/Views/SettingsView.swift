@@ -17,11 +17,19 @@ struct SettingsView: View {
     @EnvironmentObject private var manager: DiskManager
     @State private var proposal: MountPolicy?
     @State private var includeNTFS = false
+    @State private var driverRefresh = 0
+    @State private var driverFilesPresent: Bool?
     @State private var confirmRevocation = false
     private var busy: Bool {
-        permissions.isConfiguring || manager.isBatchOperating || !manager.operatingUUIDs.isEmpty
+        permissions.isConfiguring || manager.isOperating
     }
     @State private var settingsError: String?
+
+    private var driverState: String {
+        if permissions.isConfiguring { return "正在更新…" }
+        guard let driverFilesPresent else { return "正在检查驱动文件…" }
+        return driverFilesPresent ? "检测到 \(NTFSDriver.files.count) 个托管文件" : "未确认托管文件齐全"
+    }
 
     private var notificationState: String {
         guard !login.updating else { return "正在更新…" }
@@ -60,8 +68,10 @@ struct SettingsView: View {
                                 catch { settingsError = error.localizedDescription }
                             }
                             .disabled(manager.isLoading)
-                            Button("撤销授权…", role: .destructive) { confirmRevocation = true }
-                                .buttonStyle(.link)
+                            Button(role: .destructive) { confirmRevocation = true } label: {
+                                Text("撤销授权…").buttonHitArea()
+                            }
+                            .buttonStyle(.link)
                         }
                         .disabled(busy)
                     }
@@ -78,9 +88,16 @@ struct SettingsView: View {
                         Button("隐私设置 ↗") { openSettings("com.apple.preference.security?Privacy_FilesAndFolders") }
                     }
                     Divider()
-                    row("shippingbox.fill", "NTFS 读写", "请先安装 macFUSE，再通过 Homebrew 安装兼容的 ntfs-3g-mac，然后核对授权。其他格式使用系统挂载程序。",
-                        state: FileManager.default.isExecutableFile(atPath: NTFSDriver.executable) ? "已安装副本" : "待配置") {
+                    row("shippingbox.fill", "NTFS 读写", "请先安装 macFUSE，再通过 Homebrew 安装兼容的 ntfs-3g-mac，然后核对授权。挂载前还会检查驱动和 macFUSE 能否启动。其他格式使用系统挂载程序。",
+                        state: driverState) {
                         EmptyView()
+                    }
+                    // A refresh publishes the permission status even when the rule is unchanged.
+                    .onReceive(permissions.$status.dropFirst()) { _ in driverRefresh += 1 }
+                    .task(id: driverRefresh) {
+                        driverFilesPresent = nil
+                        let present = await Task.detached(priority: .utility) { NTFSInstallation.hasManagedFiles() }.value
+                        if !Task.isCancelled { driverFilesPresent = present }
                     }
                 }
 
@@ -106,7 +123,9 @@ struct SettingsView: View {
                 HStack {
                     Text("umt · ulleo Mount Tool  v\(Constants.appVersion)").foregroundColor(.secondary)
                     Spacer()
-                    Link("项目主页 ↗", destination: URL(string: "https://github.com/ulleo/umt")!)
+                    Link(destination: URL(string: "https://github.com/ulleo/umt")!) {
+                        Text("项目主页 ↗").buttonHitArea()
+                    }
                 }
                 .font(.callout)
             }
