@@ -1,5 +1,21 @@
 import Foundation
 
+struct DriveSpace: Equatable {
+    let used: Int64
+    let total: Int64
+
+    var fraction: Double { Double(used) / Double(total) }
+    var percent: String {
+        let rounded = Int((fraction * 100).rounded())
+        if rounded == 0 && used > 0 { return "<1%" }
+        if rounded == 100 && used < total { return ">99%" }
+        return "\(rounded)%"
+    }
+    var usedText: String {
+        used == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: used, countStyle: .decimal)
+    }
+}
+
 /// An IOMedia registry ID lasts for one attachment. A BSD name can be reused after removal.
 struct ExternalDrive: Identifiable, Equatable {
     let id: UInt64
@@ -10,6 +26,7 @@ struct ExternalDrive: Identifiable, Equatable {
     let connection: String
     var usb: USBStorageConnection?
     var volumes: [DriveVolume]?
+    var spaceByDevice: [String: DriveSpace] = [:]
     var health: DriveHealth?
     enum MountState {
         case mounted, unmounted, unknown
@@ -33,6 +50,31 @@ struct ExternalDrive: Identifiable, Equatable {
     // volumes that do not belong in the user-facing list.
     var visibleVolumes: [DriveVolume]? { volumes?.filter { !$0.isHidden } }
     var mountCandidates: [DriveVolume] { visibleVolumes?.filter { $0.mounted == false } ?? [] }
+
+    var usage: DriveSpace? {
+        guard size > 0, let volumes = visibleVolumes, !volumes.isEmpty else { return nil }
+        var used: Int64 = 0
+        var remaining = size
+        var containers = [Substring: DriveSpace]()
+        for volume in volumes {
+            guard volume.mounted == true, let space = spaceByDevice[volume.device] else { return nil }
+            // APFS siblings (diskNs1, diskNs2, ...) share the synthesized disk's space.
+            // Inconsistent cached samples cannot establish a single container reading.
+            if volume.format == .apfs {
+                let unit = volume.device.dropFirst("disk".count).prefix(while: \.isNumber)
+                guard !unit.isEmpty else { return nil }
+                if let previous = containers[unit] {
+                    guard previous == space else { return nil }
+                    continue
+                }
+                containers[unit] = space
+            }
+            guard space.total > 0, space.total <= remaining, (0...space.total).contains(space.used) else { return nil }
+            remaining -= space.total
+            used += space.used
+        }
+        return DriveSpace(used: used, total: size)
+    }
 
     var volumeSummary: String {
         guard let volumes = visibleVolumes, !volumes.isEmpty else { return device }

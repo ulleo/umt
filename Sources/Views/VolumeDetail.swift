@@ -234,16 +234,25 @@ private struct VolumeUsage: View {
                 }
             }
             if let percent = percent {
-                GeometryReader { size in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.13))
-                        Capsule().fill(LinearGradient(colors: historical ? [.gray] : [.blue, .cyan], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: size.size.width * CGFloat(percent) / 100)
-                    }
-                }
-                .frame(height: 8)
+                StorageUsageBar(fraction: Double(percent) / 100, historical: historical).frame(height: 8)
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct StorageUsageBar: View {
+    let fraction: Double
+    var historical = false
+
+    var body: some View {
+        GeometryReader { size in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.13))
+                Capsule().fill(LinearGradient(colors: historical ? [.gray] : [.blue, .cyan], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: size.size.width * CGFloat(fraction))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

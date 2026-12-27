@@ -45,6 +45,7 @@ struct DriveVolumesTests {
                                            kind: "ntfs", mounted: true, mount: mount),
                      "A whole medium can hold a volume. A macFUSE mount need not have a DA path.")
         precondition(archive?.format == .ntfs && archive?.fileSystem == "NTFS")
+        testMountTable { read(mounts: $0)! }
         testMountedFolders(archive!)
         precondition(read(mounts: ["/dev/disk50s1": mount])?.mounted == false)
         precondition(read(mounts: nil)!.mounted == nil)
@@ -110,6 +111,43 @@ struct DriveVolumesTests {
         precondition([first, second].compactMap { $0?.id } == ["disk51s1", "disk51s2"],
                      "Keep distinct volumes despite equal names and cloned UUIDs")
         print("DriveVolumesTests passed")
+    }
+
+    private static func testMountTable(read: ([String: DriveMount]) -> DriveVolume) {
+        var entry = statfs()
+        withUnsafeMutableBytes(of: &entry.f_mntfromname) { $0.copyBytes(from: "/dev/disk50".utf8) }
+        withUnsafeMutableBytes(of: &entry.f_mntonname) { $0.copyBytes(from: "/Volumes/Archive".utf8) }
+        entry.f_flags = UInt32(MNT_RDONLY)
+        entry.f_bsize = 4096
+        entry.f_blocks = 100
+        entry.f_bfree = 75
+        entry.f_bavail = 60
+        var table = DriveVolumes.MountTable()
+        table.record(entry)
+        let archive = read(table.mounts)
+        precondition(archive.mount == DriveMount(path: "/Volumes/Archive", writable: false))
+        precondition(table.space == ["disk50": DriveSpace(used: 102_400, total: 409_600)],
+                     "Reserved free blocks are not used space")
+        let drive = ExternalDrive(id: 42, device: "disk50", product: "Archive", size: 409_600,
+                                  solidState: nil, connection: "USB", volumes: [archive], spaceByDevice: table.space)
+        entry.f_bfree = 70
+        table.record(entry)
+        precondition(table.space["disk50"]?.used == 122_880)
+        precondition(DriveEjection.canUnmount(drive, current: [read(table.mounts)]),
+                     "A change in usage must not invalidate the confirmed mount")
+
+        entry.f_bfree = 101
+        table.record(entry)
+        precondition(table.space.isEmpty && read(table.mounts) == archive,
+                     "Invalid usage must not erase the mount or keep an earlier sample")
+        entry.f_bfree = 0
+        entry.f_blocks = UInt64(Int64.max) / 4096 + 1
+        precondition(DriveSpace(entry) == nil)
+        entry.f_blocks = 0
+        precondition(DriveSpace(entry) == nil)
+        entry.f_blocks = 100
+        entry.f_bsize = 0
+        precondition(DriveSpace(entry) == nil)
     }
 
     private static func testMountedFolders(_ source: DriveVolume) {

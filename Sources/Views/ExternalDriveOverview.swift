@@ -333,6 +333,9 @@ private struct DriveTile: View {
                 Text(drive.capacity + " · " + drive.volumeSummary).lineLimit(1).font(.caption).foregroundColor(.secondary)
                 if let label = drive.mountState.inactiveLabel {
                     Text(label).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+                } else {
+                    DriveUsage(drive: drive, compact: true)
+                        .frame(maxWidth: 190, minHeight: 21).padding(.horizontal, 7)
                 }
                 if drive.mountState == .mounted || warning {
                     DriveStatus(status: drive.status, temperature: drive.health?.temperature)
@@ -378,6 +381,37 @@ private struct DriveTile: View {
         }
         let next = name.index(after: index)
         return name[..<(name[index] == "-" ? next : index)] + "\n" + name[next...]
+    }
+}
+
+struct DriveUsage: View {
+    let drive: ExternalDrive
+    var compact = false
+
+    var body: some View {
+        let usage = drive.usage
+        VStack(spacing: compact ? 4 : 10) {
+            HStack(alignment: .firstTextBaseline, spacing: compact ? 3 : 8) {
+                if !compact {
+                    Text("存储空间").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                }
+                if let usage {
+                    Text("已用 " + usage.usedText + (compact ? "" : " / " + drive.capacity))
+                        .foregroundColor(.secondary)
+                    if compact { Spacer(minLength: 0) }
+                    Text(usage.percent).fontWeight(.semibold).foregroundColor(.blue)
+                } else {
+                    let partial = drive.visibleVolumes?.contains { $0.mounted == false } == true
+                    Text(partial ? "部分卷未挂载" : "用量未确认").foregroundColor(.secondary)
+                }
+            }
+            .font(compact ? .caption : .body).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+            if let usage {
+                StorageUsageBar(fraction: usage.fraction).frame(height: compact ? 5 : 8)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

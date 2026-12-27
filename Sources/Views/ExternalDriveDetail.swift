@@ -35,6 +35,9 @@ struct ExternalDriveDetail: View {
                     }
                     Spacer()
                 }
+                if drive.mountState == .mounted {
+                    DriveUsage(drive: drive)
+                }
                 if drive.mountState != .unmounted {
                     HStack {
                         heading("硬盘健康")

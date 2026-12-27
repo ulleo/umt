@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 添加卷、编辑路径、移除配置、迁移 | [挂载配置](#挂载配置) | [DiskManager](../Sources/Services/DiskManager.swift) |
 | 侧栏、返回、热插拔和刷新 | [窗口和刷新](#窗口和刷新) | [ContentView](../Sources/Views/ContentView.swift) |
-| 多柜、端口、长型号、健康读数 | [外置硬盘](#外置硬盘) | [ExternalDriveOverview](../Sources/Views/ExternalDriveOverview.swift) |
+| 多柜、端口、长型号、空间用量、健康读数 | [外置硬盘](#外置硬盘) | [ExternalDriveOverview](../Sources/Views/ExternalDriveOverview.swift) |
 | 卷归属、添加或跳转、Finder | [包含的卷与打开目录](#包含的卷与打开目录) | [DriveVolumes](../Sources/Services/DriveVolumes.swift) |
 | 单卷挂载到系统默认位置 | [系统默认挂载](#系统默认挂载) | [DefaultVolumeMount](../Sources/Services/DefaultVolumeMount.swift) |
 | 整盘推出、推出后刷新、重新接入 | [整盘推出](#整盘推出) | [DriveEjection](../Sources/Services/DriveEjection.swift) |
@@ -63,11 +63,12 @@
 - **分组**　有硬盘柜特征的 USB 集线器，或同一 USB 桥下的多块盘，可以成组。普通集线器不足以证明是硬盘柜。无法归组的设备显示在“直连硬盘”。同名柜用设备名辅助区分。
 - **端口**　只有端口表完整、编号连续且占用情况与检测到的盘一一对应时，才显示端口位置和“未检测到设备”。其余情况只列实盘。USB 端口不能证明物理盘位编号、总数或空闲情况。
 - **显示**　[总览](../Sources/Views/ExternalDriveOverview.swift) 初次展示单柜展开、多柜收起，支持逐柜或全部展开与收起。型号按卡片宽度排成一至两行，悬停和[详情](../Sources/Views/ExternalDriveDetail.swift)保留完整名称。柜内硬盘可从详情定位回总览。
+- **空间用量**　柜内和直连硬盘的卡片与详情均显示已用容量、占整盘容量的百分比和用量条。[DriveVolumes](../Sources/Services/DriveVolumes.swift) 在扫描时复用系统挂载表缓存，无需添加挂载配置或额外访问卷目录。读数可能滞后于实际写入。[ExternalDrive](../Sources/Models/ExternalDrive.swift) 汇总可见卷的已用空间，同一 APFS 容器的相同读数只计一次。部分卷未挂载、读数缺失或相互冲突时不显示整盘比例。用量变化不影响挂载和推出前的身份核对。
 - **健康**　[DriveHealth](../Sources/Services/DriveHealth.swift) 经原生 ATA 或 NVMe 接口读取设备支持的字段，不开启 SMART 或发起自检。设备警告或机械盘报告待处理扇区时显示“需关注”。不支持或无法确认时显示“健康未知”。温度、通电、扇区和读写量按设备提供的有效数据展示。
 - **查看指标**　有设备报告或详细读数时，硬盘详情显示“S.M.A.R.T. 指标”。点击标题、行内空白或右侧箭头均可展开和收起。展开只显示已有读数，不触发硬盘查询。警告在收起时仍可见。
 - **时限**　同一进程同时只允许一次健康查询。同步驱动调用可能超过界面等待时限，迟到结果丢弃，阻塞期间不叠加查询。正常重扫按连接复用读数，手动刷新可重新读取。
 
-对应 `ExternalDriveTests`、`DriveHealthTests`。分组和健康数值的测试不验证字体、布局或按钮可见性。
+对应 `ExternalDriveTests`、`DriveVolumesTests`、`DriveHealthTests`。用模拟设备在最窄窗口检查四列卡片和直连硬盘，核对长型号、用量和健康提示均可读，进入详情后用量一致。未挂载或用量未确认时不应显示为 0%。
 
 ## 包含的卷与打开目录
 
