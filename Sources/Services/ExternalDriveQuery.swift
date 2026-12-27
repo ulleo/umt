@@ -28,9 +28,10 @@ enum ExternalDriveQuery {
             let product = (characteristics?["Product Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             var connection = bus
             let usb = bus == "USB" ? usbConnection(provider, label: &connection) : nil
+            let members = volumes?.volumes(on: media.object, deadline: deadline)
             drives.append(ExternalDrive(id: id, device: bsd, product: product.isEmpty ? bsd : product,
                                         size: bytes, solidState: solidState, connection: connection, usb: usb,
-                                        volumes: volumes?.volumes(on: media.object, deadline: deadline)))
+                                        volumes: members, spaceByDevice: volumes?.spaceByDevice(for: members) ?? [:]))
         }
         guard IOIteratorIsValid(iterator) != 0 else { throw Failure.unreadable }
         return drives.sorted { $0.device.localizedStandardCompare($1.device) == .orderedAscending }

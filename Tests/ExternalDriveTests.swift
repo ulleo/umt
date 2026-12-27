@@ -164,9 +164,49 @@ struct ExternalDriveTests {
         }
         precondition(detachedChanges.checking(stopped) == stopped)
         precondition(!removed.needsVolumeRefresh(display, configured: [display, stopped]))
+        testUsage()
         testNavigation()
         try await testRefresh()
         print("ExternalDriveTests passed")
+    }
+
+    static func testUsage() {
+        var disk = drive(1)
+        let first = DriveVolume(device: "disk1s1", uuid: nil, name: "Data", kind: "hfs", mounted: true)
+        let second = DriveVolume(device: "disk1s2", uuid: nil, name: "Backup", kind: "ntfs", mounted: true)
+        let hidden = DriveVolume(device: "disk1s3", uuid: nil, name: "EFI", kind: "msdos", mounted: true, isHidden: true)
+        let sample = DriveSpace(used: disk.size / 5, total: disk.size / 3)
+        disk.spaceByDevice = [first.device: sample, hidden.device: sample]
+        disk.volumes = [first]
+        precondition(disk.usage == DriveSpace(used: sample.used, total: disk.size))
+        precondition(disk.usage?.percent == "20%")
+        let empty = DriveSpace(used: 0, total: disk.size)
+        precondition(empty.percent == "0%" && empty.usedText == "0 B")
+        precondition(DriveSpace(used: disk.size, total: disk.size).percent == "100%")
+        precondition(DriveSpace(used: 1, total: disk.size).percent == "<1%")
+        precondition(DriveSpace(used: disk.size - 1, total: disk.size).percent == ">99%")
+        disk.volumes = [first, second, hidden]
+        precondition(disk.usage == nil, "Do not show partial usage when a visible volume lacks a reading")
+        disk.spaceByDevice[second.device] = sample
+        precondition(disk.usage?.used == 2 * sample.used, "Count both partitions and exclude the hidden volume")
+        disk.spaceByDevice[second.device] = empty
+        precondition(disk.usage == nil, "Even an empty partition must fit on this drive")
+        disk.spaceByDevice[second.device] = sample
+        for state: Bool? in [false, nil] {
+            disk.volumes = [first, DriveVolume(device: second.device, uuid: nil, name: "Backup", kind: "ntfs", mounted: state)]
+            precondition(disk.usage == nil, "An old sample cannot confirm a missing mount")
+        }
+        disk.volumes = [hidden]
+        precondition(disk.usage == nil)
+        disk.volumes = nil
+        precondition(disk.usage == nil, "Invalidating the inventory also invalidates usage")
+
+        let devices = ["disk20s1", "disk20s2", "disk21s1"]
+        disk.volumes = devices.map { DriveVolume(device: $0, uuid: nil, name: $0, kind: "apfs", mounted: true) }
+        disk.spaceByDevice = Dictionary(uniqueKeysWithValues: devices.map { ($0, sample) })
+        precondition(disk.usage?.used == 2 * sample.used, "Count shared APFS space once per container")
+        disk.spaceByDevice["disk20s2"] = DriveSpace(used: sample.used + 1, total: sample.total)
+        precondition(disk.usage == nil, "Conflicting readings cannot establish shared usage")
     }
 
     static func testNavigation() {
@@ -235,6 +275,8 @@ struct ExternalDriveTests {
 
         var reads = 0
         var attached = [drive(1)]
+        attached[0].volumes = [DriveVolume(device: "disk1s1", uuid: nil, name: "Data", kind: "hfs", mounted: true)]
+        attached[0].spaceByDevice["disk1s1"] = DriveSpace(used: 100, total: 400)
         let store = ExternalDriveStore(scan: { _ in attached }, read: { _, _ in
             reads += 1
             return DriveHealth(status: .normal)
@@ -247,12 +289,16 @@ struct ExternalDriveTests {
         store.setBrowsing(true)
         try await waitForRefresh(store)
         precondition(reads == 1 && store.inventory.direct[0].status == .normal)
+        precondition(store.inventory.direct[0].usage?.used == 100)
+        attached[0].spaceByDevice["disk1s1"] = DriveSpace(used: 200, total: 400)
         store.refresh()
         try await waitForRefresh(store)
         precondition(reads == 1, "events must not keep waking a drive")
+        precondition(store.inventory.direct[0].usage?.used == 200, "Only health data is cached across scans")
+        attached[0].spaceByDevice = [:]
         store.refresh(manual: true)
         try await waitForRefresh(store)
-        precondition(reads == 2)
+        precondition(reads == 2 && store.inventory.direct[0].usage == nil)
         // Only the registry attachment, never the reused BSD name, identifies a drive.
         let replacement = ExternalDrive(id: 2, device: "disk1", product: "Replacement",
                                         size: 512_000_000_000, solidState: false, connection: "USB")

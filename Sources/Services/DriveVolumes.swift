@@ -7,6 +7,16 @@ struct DriveMount: Equatable {
     let writable: Bool
 }
 
+extension DriveSpace {
+    init?(_ entry: statfs) {
+        let blockSize = UInt64(entry.f_bsize)
+        guard blockSize > 0, entry.f_blocks > 0, entry.f_bfree <= entry.f_blocks,
+              entry.f_blocks <= UInt64(Int64.max) / blockSize else { return nil }
+        self.init(used: Int64((entry.f_blocks - entry.f_bfree) * blockSize),
+                  total: Int64(entry.f_blocks * blockSize))
+    }
+}
+
 /// A directory the user saw on a mounted volume. Never substitute a configured target.
 struct MountedFolder {
     let device: String
@@ -36,7 +46,7 @@ struct MountedFolder {
     }
 
     // Check the kernel's cached mount table only on click, without walking the volume.
-    func isCurrent(mounts: [String: DriveMount]? = DriveVolumes.mountSources(),
+    func isCurrent(mounts: [String: DriveMount]? = DriveVolumes.mountSources()?.mounts,
                    connected: (UInt64) -> Bool = ExternalDriveQuery.isConnected) -> Bool {
         guard let current = mounts?["/dev/" + device], current.path.utf8.elementsEqual(path.utf8) else { return false }
         return connected(driveID) && (mediaID == driveID || connected(mediaID))
@@ -61,12 +71,21 @@ struct DriveVolume: Identifiable, Equatable {
 /// One background inventory pass. Never open a volume to read its name, identity or mount state.
 struct DriveVolumes {
     private let session: DASession
-    private let mounts: [String: DriveMount]?
+    private let table: MountTable?
 
     init?() {
         guard let session = DASessionCreate(nil) else { return nil }
         self.session = session
-        mounts = Self.mountSources()
+        table = Self.mountSources()
+    }
+
+    func spaceByDevice(for volumes: [DriveVolume]?) -> [String: DriveSpace] {
+        guard let table, let volumes else { return [:] }
+        var result = [String: DriveSpace]()
+        for volume in volumes where volume.mounted == true && !volume.isHidden {
+            result[volume.device] = table.space[volume.device]
+        }
+        return result
     }
 
     func volumes(on media: io_service_t, deadline: DispatchTime) -> [DriveVolume]? {
@@ -101,7 +120,7 @@ struct DriveVolumes {
         let apfs = IOObjectConformsTo(media, "AppleAPFSVolume") != 0
         guard IOObjectConformsTo(media, "AppleAPFSSnapshot") == 0,
               apfs || IOObjectConformsTo(media, "AppleAPFSMedia") == 0 else { return nil }
-        var result = try Self.volume(apfs: apfs, mounts: mounts, deadline: deadline, property: { key in
+        var result = try Self.volume(apfs: apfs, mounts: table?.mounts, deadline: deadline, property: { key in
             IORegistryEntryCreateCFProperty(media, key as CFString, nil, 0)?.takeRetainedValue()
         }, read: {
             guard DispatchTime.now() < deadline, let disk = DADiskCreateFromIOMedia(nil, session, media),
@@ -168,17 +187,28 @@ struct DriveVolumes {
         return volume.format == .apfs && !apfs ? nil : volume
     }
 
-    fileprivate static func mountSources() -> [String: DriveMount]? {
+    // Usage can change between confirmation and ejection. Keep it out of DriveMount equality.
+    struct MountTable {
+        var mounts = [String: DriveMount]()
+        var space = [String: DriveSpace]()
+
+        mutating func record(_ entry: statfs) {
+            let source = withUnsafeBytes(of: entry.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            guard source.hasPrefix("/dev/disk") else { return }
+            let path = withUnsafeBytes(of: entry.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            mounts[source] = DriveMount(path: path, writable: entry.f_flags & UInt32(MNT_RDONLY) == 0)
+            space[String(source.dropFirst("/dev/".count))] = DriveSpace(entry)
+        }
+    }
+
+    fileprivate static func mountSources() -> MountTable? {
         var buffer: UnsafeMutablePointer<statfs>?
         let count = getmntinfo_r_np(&buffer, MNT_NOWAIT)
         guard let buffer = buffer, count > 0 else { return nil }
         defer { free(buffer) }
-        var result: [String: DriveMount] = [:]
+        var result = MountTable()
         for entry in UnsafeBufferPointer(start: buffer, count: Int(count)) {
-            let source = withUnsafeBytes(of: entry.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            guard source.hasPrefix("/dev/disk") else { continue }
-            let path = withUnsafeBytes(of: entry.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            result[source] = DriveMount(path: path, writable: entry.f_flags & UInt32(MNT_RDONLY) == 0)
+            result.record(entry)
         }
         return result
     }
