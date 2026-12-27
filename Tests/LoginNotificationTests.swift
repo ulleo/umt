@@ -8,10 +8,12 @@ private let c = "CCCCCCCC-1234-1234-1234-123456789ABC"
 private final class Notifications: LoginNotifications {
     var status = UNAuthorizationStatus.authorized
     var requests = 0
+    var requestResult = false
+    var afterRequest = UNAuthorizationStatus.denied
     func requestAuthorization() async throws -> Bool {
         requests += 1
-        status = .denied
-        return false
+        status = afterRequest
+        return requestResult
     }
     var messages = [String]()
     var onSubmit: (@MainActor () async throws -> Void)?
@@ -172,6 +174,18 @@ struct LoginNotificationTests {
         precondition(optIn.notifications.requests == 1 && optIn.notifications.messages.isEmpty,
                      "reactivation and a login issue cannot trigger the system prompt")
         print("PASS: only enabling explicitly can prompt for notification access and denial remains visible")
+
+        let authorization = Notifications()
+        authorization.status = .notDetermined
+        authorization.requestResult = true
+        let nowDenied = await authorization.canSubmit(requestIfNeeded: true)
+        precondition(!nowDenied && authorization.requests == 1)
+        authorization.status = .notDetermined
+        authorization.requestResult = false
+        authorization.afterRequest = .authorized
+        let nowAllowed = await authorization.canSubmit(requestIfNeeded: true)
+        precondition(nowAllowed && authorization.requests == 2)
+        print("PASS: after a notification prompt, current permission takes precedence over its callback")
 
         let later = Login()
         precondition(later.task.setEnabled(true).isOn)

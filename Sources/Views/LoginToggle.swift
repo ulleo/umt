@@ -4,7 +4,10 @@ extension LoginSetting {
     var statusLabel: String {
         switch status {
         case .normal: return isOn ? "已开启" : "已关闭"
-        case .disabledBySystem: return "系统已停用登录项"
+        case .notRegistered: return "登录项未注册"
+        case .notLoaded: return "登录项未加载"
+        case .retained: return "登录项仍保留"
+        case .unconfirmed: return "登录项状态未确认"
         case .requiresApproval: return "登录项待批准"
         case .failure: return "登录项设置失败"
         }
@@ -14,7 +17,10 @@ extension LoginSetting {
         switch status {
         case .normal: return nil
         case .requiresApproval: return "等待批准，请在登录项中允许后台运行。"
-        case .disabledBySystem: return "系统已停用登录项，请允许后台运行，或关闭开关后重新开启。"
+        case .notRegistered: return "登录项未注册，请关闭开关后重新开启。"
+        case .notLoaded: return "系统未加载登录项，请检查后台运行设置，或关闭开关后重新开启。"
+        case .retained: return "自动挂载已关闭，系统仍保留登录项。请在系统设置中核对。"
+        case .unconfirmed: return "无法核实登录项状态，请检查系统设置中的登录项后刷新。"
         case .failure(let reason): return reason
         }
     }
@@ -56,7 +62,11 @@ struct LoginToggle: View {
             .font(.system(size: 11))
             .foregroundColor(color)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonHitArea(minHeight: 26)
         }
-        .buttonStyle(.plain).help(detail).accessibilityLabel(detail)
+        .buttonStyle(.plain)
+        .padding(.horizontal, -4)
+        .help(detail).accessibilityLabel(detail)
     }
 }

@@ -31,9 +31,10 @@ protocol LoginNotifications {
 
 extension LoginNotifications {
     func canSubmit(requestIfNeeded: Bool = false) async -> Bool {
-        let authorization = await status
+        var authorization = await status
         if requestIfNeeded, authorization == .notDetermined {
-            return (try? await requestAuthorization()) == true
+            _ = try? await requestAuthorization()
+            authorization = await status
         }
         return authorization == .authorized || authorization == .provisional
     }

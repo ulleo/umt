@@ -118,16 +118,18 @@ struct LoginTaskTests {
         precondition(runs == 2, "late approval cannot start a task in an already skipped session")
         session = "seventh-disabled"
         item.status = .requiresApproval
-        precondition(login().setting().status == .disabledBySystem)
+        precondition(login().setting().status == .requiresApproval)
         item.status = .enabled
         startAgent()
         precondition(runs == 2, "a disabled login observed in the window cannot run after re-approval")
         session = "seventh-enabled"
         startAgent()
         precondition(runs == 3, "an enabled item can still start at the next login")
+        item.status = .requiresApproval
+        precondition(login().setting().status == .requiresApproval, "an approval in a previous login is not current status")
         item.status = .notRegistered
-        precondition(login().setting().status == .disabledBySystem)
-        print("PASS: pending approval is distinct from later revocation in System Settings")
+        precondition(login().setting().status == .notRegistered)
+        print("PASS: current approval and registration are independent of earlier approval")
         item.status = .notRegistered
         item.registrationError = CocoaError(.fileWriteNoPermission)
         let denied = login().setEnabled(true)
@@ -162,6 +164,11 @@ struct LoginTaskTests {
         let plist = directory.appendingPathComponent("LaunchAgents/com.ulleo.umt.login.plist")
         let previous = directory.appendingPathComponent("LaunchAgents/com.local.simplentfs.login.plist")
         var previousLoaded = false
+        var previousProbe: CommandResult?
+        var currentProbe: CommandResult?
+        var keepLoaded = false
+        var onBootstrap: (() -> CommandResult)?
+        var onBootout: (() -> Void)?
         let executable = directory.appendingPathComponent("My Apps/umt.app/Contents/MacOS/umt")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: Bundle.main.executableURL!, to: executable)
@@ -170,11 +177,15 @@ struct LoginTaskTests {
             let domain = "gui/\(getuid())"
             let service = domain + "/com.ulleo.umt.login"
             switch arguments {
-            case ["bootstrap", domain, plist.path]: loaded = true
-            case ["bootout", service]: loaded = false
-            case ["print", service]: return CommandResult(outcome: .exited(loaded ? 0 : 113))
+            case ["bootstrap", domain, plist.path]:
+                if let onBootstrap { return onBootstrap() }
+                loaded = true
+            case ["bootout", service]:
+                loaded = keepLoaded
+                onBootout?()
+            case ["print", service]: return currentProbe ?? CommandResult(outcome: .exited(loaded ? 0 : 113))
             case ["print", domain + "/com.local.simplentfs.login"]:
-                return CommandResult(outcome: .exited(previousLoaded ? 0 : 113))
+                return previousProbe ?? CommandResult(outcome: .exited(previousLoaded ? 0 : 113))
             default: fatalError("unexpected launchctl arguments: \(arguments)")
             }
             return CommandResult(outcome: .exited(0))
@@ -212,6 +223,66 @@ struct LoginTaskTests {
         precondition(!olderMac.setEnabled(true).isOn && !loaded, "a loaded old agent also blocks registration")
         previousLoaded = false
         print("PASS: a previous login item prevents duplicate registration and remains untouched")
+        for probe in [CommandResult(outcome: .timedOut), CommandResult(outcome: .exited(1)),
+                      CommandResult(outcome: .exited(113), outputComplete: false),
+                      CommandResult(outcome: .exited(0), processExited: false)] {
+            previousProbe = probe
+            precondition(olderMac.setEnabled(true).status == .unconfirmed && !loaded)
+            previousProbe = nil
+            currentProbe = probe
+            precondition(olderMac.setEnabled(true).status == .unconfirmed && !loaded)
+            currentProbe = nil
+            precondition(!FileManager.default.fileExists(atPath: plist.path))
+        }
+        loaded = true
+        precondition(legacy.status == .unconfirmed, "a loaded service without its user agent cannot confirm registration")
+        loaded = false
+        try FileManager.default.createDirectory(at: plist, withIntermediateDirectories: false)
+        precondition(olderMac.setEnabled(false).status == .unconfirmed && FileManager.default.fileExists(atPath: plist.path),
+                     "a non-file at the user agent path must be left alone")
+        try FileManager.default.removeItem(at: plist)
+        print("PASS: a failed service lookup never proves the current or previous login item is absent")
+        onBootstrap = { CommandResult(outcome: .exited(1)) }
+        let rejected = olderMac.setEnabled(true)
+        precondition(!rejected.isOn && !FileManager.default.fileExists(atPath: plist.path),
+                     "a failed bootstrap with a confirmed absent service can remove its own file")
+        for outcome in ["unfinished", "unknown", "loaded"] {
+            onBootstrap = {
+                if outcome == "loaded" { loaded = true }
+                if outcome == "unknown" { currentProbe = CommandResult(outcome: .timedOut) }
+                return outcome == "unfinished" ? CommandResult(outcome: .timedOut, processExited: false)
+                                               : CommandResult(outcome: .exited(1))
+            }
+            let result = olderMac.setEnabled(true)
+            precondition(!result.isOn && result.status == (outcome == "loaded" ? .retained : .unconfirmed))
+            let retainedAgent = try Data(contentsOf: plist)
+            currentProbe = nil
+            if outcome == "unknown" {
+                try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: plist.path)
+                onBootstrap = { fatalError("an exact match with unsafe permissions must not be reused") }
+                precondition(!olderMac.setEnabled(true).isOn)
+                try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: plist.path)
+                onBootstrap = { CommandResult(outcome: .exited(1)) }
+                precondition(!olderMac.setEnabled(true).isOn && FileManager.default.fileExists(atPath: plist.path),
+                             "a retry may not remove a preexisting agent")
+            }
+            onBootstrap = nil
+            precondition(olderMac.setEnabled(true).isOn && loaded, "an explicit retry must recover a retained launch agent")
+            let activeAgent = try Data(contentsOf: plist)
+            precondition(retainedAgent == activeAgent && !olderMac.setEnabled(false).isOn && !loaded)
+        }
+        onBootstrap = {
+            try! custom.write(to: plist, options: .atomic)
+            return CommandResult(outcome: .exited(1))
+        }
+        precondition(!olderMac.setEnabled(true).isOn)
+        onBootstrap = { fatalError("never bootstrap an unrelated retained plist") }
+        precondition(!olderMac.setEnabled(true).isOn)
+        let replacement = try Data(contentsOf: plist)
+        precondition(replacement == custom, "registration must neither clean up nor overwrite another agent")
+        try FileManager.default.removeItem(at: plist)
+        onBootstrap = nil
+        print("PASS: bootstrap cleanup requires a confirmed stop, an absent service and the original new file")
         precondition(olderMac.setEnabled(true).isOn && loaded)
         precondition(signedItem() is LegacyLoginItem, "keep managing an existing user agent after upgrading")
         let properties = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as! [String: Any]
@@ -222,7 +293,7 @@ struct LoginTaskTests {
         let environment = properties["EnvironmentVariables"] as! [String: String]
         precondition(arguments == ["umt", "--mount-at-login"] && environment == ["UMT_LOGIN_AGENT": "1"])
         loaded = false
-        precondition(olderMac.setting().status == .disabledBySystem && !loaded)
+        precondition(olderMac.setting().status == .notLoaded && !loaded)
         loaded = true
         precondition(olderMac.setting().status == .normal)
         _ = olderMac.launch(arguments: Array(arguments.dropFirst()), launchedByAgent: true) { _ in runs += 1 }
@@ -233,11 +304,52 @@ struct LoginTaskTests {
         previousLoaded = false
         _ = olderMac.launch(arguments: Array(arguments.dropFirst()), launchedByAgent: true) { _ in runs += 1 }
         precondition(runs == 3, "resolving an old registration must not replay a skipped login")
+        session = "previous-unknown"
+        previousProbe = CommandResult(outcome: .timedOut)
+        precondition(olderMac.setting().status == .unconfirmed)
+        _ = olderMac.launch(arguments: Array(arguments.dropFirst()), launchedByAgent: true) { _ in runs += 1 }
+        previousProbe = nil
+        _ = olderMac.launch(arguments: Array(arguments.dropFirst()), launchedByAgent: true) { _ in runs += 1 }
+        precondition(runs == 3, "uncertain old registration cannot allow a run or a replay after recovery")
         session = "eighth"
         let action = olderMac.launch(arguments: Array(arguments.dropFirst()),
                                      launchedByAgent: environment["UMT_LOGIN_AGENT"] == "1") { _ in runs += 1 }
         precondition(action == .exit && runs == 4)
+        currentProbe = CommandResult(outcome: .timedOut)
+        precondition(olderMac.setting().status == .unconfirmed)
+        let uncertain = olderMac.setEnabled(false)
+        precondition(!uncertain.isOn && uncertain.status == .unconfirmed && loaded && FileManager.default.fileExists(atPath: plist.path))
+        precondition(olderMac.setting().status == .unconfirmed, "the saved off preference cannot confirm unregistration")
+        currentProbe = nil
+        keepLoaded = true
+        let retained = olderMac.setEnabled(false)
+        precondition(!retained.isOn && retained.status == .retained && loaded && FileManager.default.fileExists(atPath: plist.path),
+                     "a successful bootout command cannot prove the service has stopped")
+        precondition(olderMac.setting().status == .retained)
+        keepLoaded = false
         precondition(!olderMac.setEnabled(false).isOn && !loaded && !FileManager.default.fileExists(atPath: plist.path))
+        precondition(olderMac.setEnabled(true).isOn && loaded)
+        onBootout = { try! custom.write(to: plist, options: .atomic) }
+        precondition(olderMac.setEnabled(false).status == .unconfirmed && !loaded)
+        let afterBootout = try Data(contentsOf: plist)
+        precondition(afterBootout == custom, "a new file at the same path is not the agent being removed")
+        onBootout = nil
+        let retryRemoval = olderMac.setEnabled(false)
+        precondition(retryRemoval.status == .unconfirmed && (try? Data(contentsOf: plist)) == custom,
+                     "retrying after bootout must not delete a replacement agent")
+        loaded = true
+        var changed = properties
+        changed["Program"] = "/custom/agent"
+        let unrelated = try PropertyListSerialization.data(fromPropertyList: changed, format: .xml, options: 0)
+        try unrelated.write(to: plist, options: .atomic)
+        precondition(legacy.status == .unconfirmed && !olderMac.setEnabled(true).isOn,
+                     "a loaded service with the same label cannot validate a custom program")
+        precondition(olderMac.setEnabled(false).status == .unconfirmed && loaded && (try? Data(contentsOf: plist)) == unrelated,
+                     "a custom agent must not be unloaded or removed")
+        changed["Program"] = directory.appendingPathComponent("Previous/umt.app/Contents/MacOS/umt").path
+        try PropertyListSerialization.data(fromPropertyList: changed, format: .binary, options: 0).write(to: plist)
+        precondition(legacy.status == .enabled && olderMac.setEnabled(false).status == .normal && !loaded,
+                     "an existing umt agent from an earlier installation can still be removed after upgrading")
         print("PASS: locally signed builds use a one-shot user agent and unregister cleanly")
     }
 }
