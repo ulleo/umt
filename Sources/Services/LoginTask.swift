@@ -1,22 +1,24 @@
 import Foundation
 
 enum LoginItemStatus {
-    case notRegistered, enabled, requiresApproval, disabled, notFound
+    case notRegistered, enabled, requiresApproval, notLoaded, notFound, unconfirmed
 }
+
+enum LoginItemError: Error { case unconfirmed, retained }
 
 protocol LoginItem {
     var status: LoginItemStatus { get }
-    var hasPreviousAgent: () -> Bool { get }
+    var hasPreviousAgent: () -> Bool? { get }
     func register() throws
     func unregister() throws
 }
 
 extension LoginItem {
-    var hasPreviousAgent: () -> Bool { { false } }
+    var hasPreviousAgent: () -> Bool? { { false } }
 }
 
 struct LoginSetting {
-    enum Status: Equatable { case normal, requiresApproval, disabledBySystem, failure(String) }
+    enum Status: Equatable { case normal, requiresApproval, notRegistered, notLoaded, retained, unconfirmed, failure(String) }
     let isOn: Bool
     var status: Status = .normal
 }
@@ -31,9 +33,11 @@ struct LoginTask {
     private var stateURL: URL { directory.appendingPathComponent("login.plist") }
 
     private var previousAgentConflict: LoginSetting? {
-        guard item.hasPreviousAgent() else { return nil }
+        let previous = item.hasPreviousAgent()
+        guard previous != false else { return nil }
         // A saved preference from the old version cannot confirm registration of the new agent.
         let isOn = (try? read().isOn) == true && item.status != .notRegistered
+        if previous == nil { return LoginSetting(isOn: isOn, status: .unconfirmed) }
         return LoginSetting(isOn: isOn, status: .failure("检测到旧版登录项。请先停用旧版登录项，再使用登录后自动挂载。"))
     }
 
@@ -55,7 +59,7 @@ struct LoginTask {
     private struct State: Codable {
         var isOn = false
         var session: String?
-        var approved = false
+        var approved = false // Required by earlier versions of the login.plist decoder.
         var run: UUID?
     }
 
@@ -78,13 +82,22 @@ struct LoginTask {
         try PropertyListEncoder().encode(state).write(to: stateURL, options: .atomic)
     }
 
+    // Cancellation disables mounting immediately, even if system unregistration later fails.
+    private func disabledSetting() -> LoginSetting {
+        switch item.status {
+        case .enabled, .requiresApproval, .notLoaded: return LoginSetting(isOn: false, status: .retained)
+        case .unconfirmed: return LoginSetting(isOn: false, status: .unconfirmed)
+        case .notRegistered, .notFound: return LoginSetting(isOn: false)
+        }
+    }
+
     func setting() -> LoginSetting {
         do {
             if let conflict = previousAgentConflict { return conflict }
-            guard try read().isOn else { return LoginSetting(isOn: false) }
+            guard try read().isOn else { return disabledSetting() }
             return try locked {
                 var state = try read()
-                guard state.isOn else { return LoginSetting(isOn: false) }
+                guard state.isOn else { return disabledSetting() }
                 let status = item.status
                 // A disabled agent may never launch at login. A window can observe that session first.
                 if status != .enabled, let current = session(), state.session != current {
@@ -92,16 +105,11 @@ struct LoginTask {
                     try save(state)
                 }
                 switch status {
-                case .enabled:
-                    if !state.approved {
-                        state.approved = true
-                        try save(state)
-                    }
-                    return LoginSetting(isOn: true)
-                case .requiresApproval:
-                    return LoginSetting(isOn: true, status: state.approved ? .disabledBySystem : .requiresApproval)
-                case .notRegistered, .disabled:
-                    return LoginSetting(isOn: true, status: .disabledBySystem)
+                case .enabled: return LoginSetting(isOn: true)
+                case .requiresApproval: return LoginSetting(isOn: true, status: .requiresApproval)
+                case .notRegistered: return LoginSetting(isOn: true, status: .notRegistered)
+                case .notLoaded: return LoginSetting(isOn: true, status: .notLoaded)
+                case .unconfirmed: return LoginSetting(isOn: true, status: .unconfirmed)
                 case .notFound:
                     return LoginSetting(isOn: true, status: .failure("找不到登录项，请检查应用是否完整。"))
                 }
@@ -111,19 +119,26 @@ struct LoginTask {
         }
     }
 
+    private func checkedStatus() throws -> LoginItemStatus {
+        let status = item.status
+        guard status != .unconfirmed else { throw LoginItemError.unconfirmed }
+        return status
+    }
+
     func setEnabled(_ enabled: Bool) -> LoginSetting {
         do {
             if enabled, let conflict = previousAgentConflict { return conflict }
             try locked {
+                let initial = try enabled ? checkedStatus() : nil
                 // Registering an agent can start it immediately. Exclude this session first.
                 try save(State())
                 if enabled {
                     guard let current = session() else { throw CocoaError(.featureUnsupported) }
-                    if item.status != .enabled {
+                    if initial != .enabled {
                         do { try item.register() }
                         catch where item.status == .requiresApproval { /* Await explicit approval. */ }
                     }
-                    let status = item.status
+                    let status = try checkedStatus()
                     guard status == .enabled || status == .requiresApproval else {
                         throw CocoaError(.fileNoSuchFile)
                     }
@@ -135,11 +150,15 @@ struct LoginTask {
                 // then wait off the UI thread for its commands, verification and report.
                 try locked("login-run.lock") {
                     try locked {
-                        guard try !read().isOn, item.status != .notRegistered else { return }
+                        guard try !read().isOn, try checkedStatus() != .notRegistered else { return }
                         try item.unregister()
                     }
                 }
             }
+        } catch LoginItemError.retained {
+            return LoginSetting(isOn: false, status: .retained)
+        } catch LoginItemError.unconfirmed {
+            return LoginSetting(isOn: (try? read().isOn) == true, status: .unconfirmed)
         } catch {
             let reason = enabled ? "登录项注册失败" : "登录项注销失败"
             return LoginSetting(isOn: setting().isOn, status: .failure(reason + "：" + error.localizedDescription))
@@ -160,7 +179,7 @@ struct LoginTask {
             guard state.isOn, let current = session(), state.session != current else { return nil }
             // Re-approval can launch the agent again without another login.
             state.session = current
-            guard item.status == .enabled, !item.hasPreviousAgent() else {
+            guard item.status == .enabled, item.hasPreviousAgent() == false else {
                 state.run = nil
                 try save(state)
                 return nil
