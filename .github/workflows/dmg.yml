@@ -1,8 +1,11 @@
 name: macOS DMG
 
-on:
+'on':
   pull_request:
     branches: [master]
+  push:
+    branches: [master]
+    tags: ['umt-v*']
   workflow_dispatch:
 
 permissions:
@@ -11,6 +14,7 @@ permissions:
 jobs:
   dmg:
     name: 测试并打包 umt
+    if: github.event.deleted != true
     runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -26,35 +30,77 @@ jobs:
           git rev-parse 'HEAD^{tree}'
           xcodebuild -version
           xcrun --show-sdk-version
+          ./Tests/version.sh
           ./test.sh
 
       - name: 构建并核对应用
         shell: bash
         run: |
+          version="dev-${GITHUB_SHA:0:7}"
+          short=0.0.0
+          build=1
+          dmg=umt.dmg
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            export UMT_RELEASE_TAG="$GITHUB_REF_NAME"
+            version="${GITHUB_REF_NAME#umt-v}"
+            short="${version%%-*}"
+            build=9999
+            if [[ "$version" == *-preview.* ]]; then build="${version##*.}"; fi
+            dmg="$GITHUB_REF_NAME-macOS-arm64.dmg"
+          fi
           app="$RUNNER_TEMP/image/umt.app"
           UMT_APP_DIR="$app" ./build.sh
           plist="$app/Contents/Info.plist"
-          version="$(awk -F '"' '/static let appVersion =/ { print $2 }' Sources/Utilities/Constants.swift)"
-          test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$version"
-          test "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "$version"
+          test "$(plutil -extract UMTDisplayVersion raw -o - "$plist")" = "$version"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$short"
+          test "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "$build"
           cmp LICENSE "$app/Contents/Resources/LICENSE"
           codesign --verify --deep --strict "$app"
           codesign --verify --strict "$app/Contents/Helpers/umtHelper"
           echo "UMT_VERSION=$version" >> "$GITHUB_ENV"
+          echo "DMG_NAME=$dmg" >> "$GITHUB_ENV"
 
       - name: 生成并校验磁盘映像
         shell: bash
         run: |
           ln -s /Applications "$RUNNER_TEMP/image/Applications"
           hdiutil create -volname "umt $UMT_VERSION" -srcfolder "$RUNNER_TEMP/image" \
-            -fs HFS+ -format UDZO umt.dmg
-          hdiutil verify umt.dmg
-          shasum -a 256 umt.dmg | tee SHA256SUMS.txt
+            -fs HFS+ -format UDZO "$DMG_NAME"
+          hdiutil verify "$DMG_NAME"
+          shasum -a 256 "$DMG_NAME" | tee SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: umt-dmg
+          name: umt-dmg-${{ github.sha }}
           path: |
-            umt.dmg
+            ${{ env.DMG_NAME }}
             SHA256SUMS.txt
           if-no-files-found: error
+
+  publish:
+    name: 核对标签并发布
+    needs: dmg
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umt-dmg-${{ github.sha }}
+      - name: 核对安装包、标签提交和 master
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          dmg="$tag-macOS-arm64.dmg"
+          test -s "$dmg"
+          sha256sum "$dmg" | diff -u SHA256SUMS.txt -
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$GITHUB_SHA...master" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          flags=()
+          if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "umt ${tag#umt-v}" "${flags[@]}" "$dmg" SHA256SUMS.txt

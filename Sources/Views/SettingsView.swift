@@ -121,7 +121,7 @@ struct SettingsView: View {
 
                 if let error = settingsError { Text(error).foregroundColor(.orange) }
                 HStack {
-                    Text("umt · ulleo Mount Tool  v\(Constants.appVersion)").foregroundColor(.secondary)
+                    Text("umt · ulleo Mount Tool  \(Constants.appVersion)").foregroundColor(.secondary)
                     Spacer()
                     Link(destination: URL(string: "https://github.com/ulleo/umt")!) {
                         Text("项目主页 ↗").buttonHitArea()

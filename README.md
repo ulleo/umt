@@ -8,13 +8,13 @@ umt 按卷 UUID 记住目标挂载点，同一块硬盘上的不同卷可以分�
 
 ## 安装与升级
 
-[下载 umt 0.3.0 预览版（DMG，Apple Silicon）](https://github.com/ulleo/umt/releases/download/umt-v0.3.0/umt.dmg) · [SHA-256 校验文件](https://github.com/ulleo/umt/releases/download/umt-v0.3.0/SHA256SUMS.txt) · [发行说明](https://github.com/ulleo/umt/releases/tag/umt-v0.3.0)
+[前往 GitHub Releases 下载 umt（Apple Silicon）](https://github.com/ulleo/umt/releases)。选择正式版或标有 **Pre-release** 的预览版，查看对应的发行说明。
 
-1. 将 `umt.dmg` 和 `SHA256SUMS.txt` 保存到同一目录，在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认输出为 `umt.dmg: OK`。升级用户请先按下方步骤备份配置。
-2. 打开 `umt.dmg`，将 `umt.app` 拖到窗口内的“应用程序”快捷方式，复制完成后推出磁盘映像。也可以从[源码构建](#构建)。
-3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部确认版本为 `v0.3.0`。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
+1. 将同一版本的 DMG 和 `SHA256SUMS.txt` 保存到同一目录，保留原文件名。在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认 DMG 文件名后显示 `OK`。升级用户请先按下方步骤备份配置。
+2. 打开 DMG，将 `umt.app` 拖到窗口内的“应用程序”快捷方式，复制完成后推出磁盘映像。也可以从[源码构建](#构建)。
+3. 从“应用程序”打开 `/Applications/umt.app`，在“设置与权限”底部核对[版本号](#版本与发布)。按需安装 NTFS 依赖，添加卷后再核对挂载授权。
 
-预览版使用临时签名，未经 Developer ID 签名和 Apple 公证。macOS 可能阻止首次打开，更新后也可能再次询问可移除宗卷访问权限。校验值可用于确认下载内容是否一致，不能验证发布者身份。
+正式版和预览版均使用临时签名，未经 Developer ID 签名和 Apple 公证。macOS 可能阻止首次打开，更新后也可能再次询问可移除宗卷访问权限。校验值可用于确认下载内容是否一致，不能验证发布者身份。
 
 ### NTFS 读写
 
@@ -150,8 +150,6 @@ UUID 不区分大小写。以第一个冒号分隔 UUID 与路径，路径中的
 
 开发前可先查 [已实现功能与开发入口](docs/implementation.md)，按功能查看当前行为、源码和回归测试。
 
-[GitHub Actions](.github/workflows/dmg.yml) 在发往 `master` 的 PR 上运行模拟测试，构建并校验应用，生成包含 `umt.dmg` 和 `SHA256SUMS.txt` 的 `umt-dmg` 产物。也可从 Actions 页面选择分支手动运行。工作流只生成候选包，发布前须确认构建的文件树与发布提交一致。
-
 安装可用的 Apple Command Line Tools 或 Xcode 后，在仓库目录运行：
 
 ```bash
@@ -180,9 +178,27 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
 
 应用标识为 `com.ulleo.umt`，包内含登录项 `com.ulleo.umt.login` 和助手 `Contents/Helpers/umtHelper`（签名标识 `com.ulleo.umt.helper`）。打包使用本地临时签名，不进行发行签名或公证，也不会启动应用或安装系统授权。启动应用会执行实际磁盘查询。
 
+### 版本与发布
+
+本地构建默认生成开发版，即使当前提交已有标签。只有构建时通过 `UMT_RELEASE_TAG` 显式传入有效的完整标签，才会使用对应的发布版本号。发往 `master` 的 PR、推送到 `master` 和手动触发的 [GitHub Actions](.github/workflows/dmg.yml) 都只生成开发版，供下载验证。
+
+| 构建来源 | “设置与权限”显示 | 系统显示的应用版本 | 构建号 |
+| --- | --- | --- | --- |
+| 开发版 | `dev-<7 位提交号>` | `0.0.0` | `1` |
+| 预览版 `umt-vX.Y.Z-preview.N` | `X.Y.Z-preview.N` | `X.Y.Z` | `N` |
+| 正式版 `umt-vX.Y.Z` | `X.Y.Z` | `X.Y.Z` | `9999` |
+
+开发版有未提交的改动（含未跟踪文件）时，版本号末尾加 `-dirty`。无法获取 Git 提交号时显示 `dev`。新标签中的 `X`、`Y`、`Z` 各为 0 至 65535，`N` 为 1 至 9998，各段均不允许前导零。
+
+合入 `master` 并通过验证后，再为该提交推送新标签。GitHub Actions 会重新测试、打包并校验，确认标签仍指向构建提交且该提交已合入 `master`，然后自动发布 `<完整标签>-macOS-arm64.dmg` 和 `SHA256SUMS.txt`。
+
+带 `-preview.N` 的新标签会创建 **Pre-release**，不会取代最新正式版。历史版本保留原文件名（如 `umt.dmg`）和发布状态。
+
 ## 自动化测试
 
 ```bash
+# 版本规则测试与模拟回归分别运行
+./Tests/version.sh
 ./test.sh
 # 仅运行指定行为测试；未知名称会报错退出
 ./test.sh ConfigurationCompatibilityTests RefreshRaceTests

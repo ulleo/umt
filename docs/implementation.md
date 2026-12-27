@@ -19,6 +19,7 @@
 | 手动和批量操作、结果核实 | [挂载与卸载](#挂载与卸载) | [VolumeOperation](../Sources/Models/VolumeOperation.swift) |
 | 管理员授权、助手和驱动 | [授权与驱动](#授权与驱动) | [PermissionSetup](../Sources/Services/PermissionSetup.swift) |
 | 登录项、后台任务、通知 | [登录后自动挂载](#登录后自动挂载) | [LoginTask](../Sources/Services/LoginTask.swift) |
+| 设置页版本、标签和自动发布 | [版本与发布](#版本与发布) | [版本解析](../scripts/version.sh) |
 | 回归范围、打包与实机记录 | [如何验证](#如何验证) | [测试目录](../Tests) |
 
 ## 挂载配置
@@ -131,6 +132,16 @@
 
 对应 `LoginTaskTests`、`LoginVolumeDiscoveryTests`、`LoginSourcePathTests`、`LoginMountTests`、`LoginCoordinationTests`、`LoginNotificationTests`。
 
+## 版本与发布
+
+[build.sh](../build.sh) 在创建产物前，从仓库根目录调用 [版本解析脚本](../scripts/version.sh)。普通构建取当前提交前七位和工作区修改状态。只有显式传入 `UMT_RELEASE_TAG` 才按发布标签解析，空值或格式错误会终止构建。格式和版本对照见 [README](../README.md#版本与发布)。
+
+[设置与权限](../Sources/Views/SettingsView.swift) 使用编译时生成的 `BuildInfo.swift` 中的 `Constants.appVersion`。同一展示版本写入应用的 `Info.plist` 键 `UMTDisplayVersion`，系统版本和构建号分别写入 `CFBundleShortVersionString` 和 `CFBundleVersion`。
+
+[DMG 工作流](../.github/workflows/dmg.yml) 核对三项版本、签名、许可证和镜像。PR、推送到 `master` 和手动运行生成开发包。发布包必须从新推送的 `umt-v` 标签重新构建，即使源码相同也不能用 PR 的开发包代替。只有发布作业可写入仓库。它重新计算 DMG 校验和，确认标签仍指向构建提交且该提交已合入 `master`，再按标签创建预发布或正式发布。
+
+单独运行 [`./Tests/version.sh`](../Tests/version.sh) 在临时 Git 仓库中检查开发版、标签边界和非法输入。验证应用时，按下方说明隔离输出，分别不传标签、传入 `UMT_RELEASE_TAG=umt-v0.4.0-preview.3` 和 `UMT_RELEASE_TAG=umt-v0.4.0`，回读上面三项版本即可，无需推送标签。
+
 ## 如何验证
 
 1. 按上文选择测试名。例如 `./test.sh DefaultVolumeMountTests DriveEjectionTests ExternalDriveTests DriveVolumesTests RefreshRaceTests`。完整模拟回归执行 `./test.sh`。具体选项见 [自动化测试](../README.md#自动化测试)。
@@ -138,4 +149,4 @@
 3. 核对界面时用模拟设备检查单柜、多柜、直连、长型号与窄窗口。两个“打开”入口都要覆盖路径变化和设备替换。默认挂载覆盖单卷、多卷选择、部分已挂载、设备号复用和返回成功却未读到路径。推出要覆盖操作前后、外部卸载、自动重扫、手动刷新、切换窗口、重新挂载和重新接入。单独彻底退出并重启进程，在没有历史记录的情况下检查总览、详情、相邻硬盘和已配置卷。
 4. 真实磁盘验收单独记录版本、范围和未验证项。先审代码和模拟测试，再确认允许的实机操作。数据盘上不要压测或循环重试。已记录的证据见 [登录验收](login-acceptance.md) 和 [NTFS 验收](ntfs-acceptance.md)。
 
-[构建工作流](../.github/workflows/dmg.yml) 执行测试和打包。[架构修改计划](architecture-plan.md) 记录历史方案，旧配置路径、授权方式和当时测试数量只适用于对应阶段。
+[架构修改计划](architecture-plan.md) 记录历史方案，旧配置路径、授权方式和当时测试数量只适用于对应阶段。
