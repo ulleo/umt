@@ -155,7 +155,7 @@
 ## 如何验证
 
 1. 按上文选择测试名。例如 `./test.sh DefaultVolumeMountTests DriveEjectionTests ExternalDriveTests DriveVolumesTests RefreshRaceTests`。完整模拟回归执行 `./test.sh`。具体选项见 [自动化测试](../README.md#自动化测试)。
-2. [test.sh](../test.sh) 编译模型、服务、工具和测试入口。改动 SwiftUI、应用入口或助手时，另按 [构建说明](../README.md#构建) 运行 [build.sh](../build.sh)。用独立的 `UMT_BUILD_DIR` 和 `UMT_APP_DIR` 可避免覆盖日常使用的应用。
+2. [test.sh](../test.sh) 为每组测试独立生成可执行文件，使用 `-whole-module-optimization -Onone` 一次编译该组的模型、服务、工具和测试入口，减少重复解析并保留调试断言。改动 SwiftUI、应用入口或助手时，另按 [构建说明](../README.md#构建) 运行 [build.sh](../build.sh)。用独立的 `UMT_BUILD_DIR` 和 `UMT_APP_DIR` 可避免覆盖日常使用的应用。
 3. 核对界面时用模拟设备检查单柜、多柜、直连、长型号与窄窗口。两个“打开”入口都要覆盖路径变化和设备替换。默认挂载覆盖单卷、多卷选择、部分已挂载、设备号复用和返回成功却未读到路径。推出要覆盖操作前后、外部卸载、自动重扫、手动刷新、切换窗口、重新挂载和重新接入。单独彻底退出并重启进程，在没有历史记录的情况下检查总览、详情、相邻硬盘和已配置卷。
 4. 真实磁盘验收单独记录版本、范围和未验证项。先审代码和模拟测试，再确认允许的实机操作。数据盘上不要压测或循环重试。已记录的证据见 [登录验收](login-acceptance.md) 和 [NTFS 验收](ntfs-acceptance.md)。
 
