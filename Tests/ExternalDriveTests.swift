@@ -117,6 +117,11 @@ struct ExternalDriveTests {
         var clone = second
         clone.volumes = [DriveVolume(device: "disk2s1", uuid: uuid, name: "Data", kind: "hfs", mounted: true)]
         precondition(ExternalInventory([source, clone]).owner(of: uuid) == nil)
+        var duplicate = source
+        duplicate.volumes?.append(DriveVolume(device: "disk1s2", uuid: uuid, name: "System", kind: "hfs",
+                                              mounted: false, isHidden: true))
+        precondition(ExternalInventory([duplicate]).owner(of: uuid) == nil, "hidden duplicates count on the same drive")
+        precondition(ExternalInventory([duplicate, clone]).owner(of: uuid) == nil, "a third copy cannot restore ownership")
 
         let removed = ExternalInventory([other])
         var attachments = DriveAttachments()
@@ -272,6 +277,17 @@ struct ExternalDriveTests {
         try await waitForRefresh(unreliable)
         precondition(unreliable.snapshot?.drives == [shared] && attemptsToScan == 3,
                      "a late failure cannot erase the newer observation or initiate a retry")
+
+        var localUpdates = 0, otherUpdates = 0
+        let local = working.$inventory.dropFirst().sink { _ in localUpdates += 1 }
+        let other = unreliable.$inventory.dropFirst().sink { _ in otherUpdates += 1 }
+        shared.volumes = []
+        working.refresh(manual: true)
+        try await waitForRefresh(working)
+        withExtendedLifetime((local, other)) {
+            precondition(localUpdates == 1 && otherUpdates == 1, "one inventory update per window for a shared scan")
+            precondition(working.snapshot?.drives == [shared] && unreliable.snapshot?.drives == [shared])
+        }
 
         var reads = 0
         var attached = [drive(1)]

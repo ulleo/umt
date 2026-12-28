@@ -10,11 +10,13 @@ final class ExternalDriveStore: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var healthDelayed = false
     private var observations: AnyCancellable?
+    private var publishingScan = false
     weak var manager: DiskManager? {
         didSet {
             // A newer physical scan in another window invalidates our rows too.
             observations = manager?.$latestScan.sink { [weak self] scan in
-                guard let self, let scan, self.scanned || self.scanRunning || self.failedScan != nil else { return }
+                guard let self, let scan, !self.publishingScan,
+                      self.scanned || self.scanRunning || self.failedScan != nil else { return }
                 if let failed = self.failedScan, failed >= scan.started { return }
                 self.accept(scan.inventory.drives, cached: self.inventory.drives)
             }
@@ -148,8 +150,12 @@ final class ExternalDriveStore: ObservableObject {
                     self.scanFailed("无法读取外置硬盘信息，请刷新重试。", started: started)
                     return
                 }
+                // The manager publishes synchronously. Other windows consume that update,
+                // while this window applies the returned snapshot once with its own cache policy.
+                self.publishingScan = true
                 let drives = self.manager?.reconcileConnections(ExternalInventory(scannedDrives),
                                                                  scanStarted: started).drives ?? scannedDrives
+                self.publishingScan = false
                 self.accept(drives, cached: cached)
                 if manual { self.manager?.didRefreshExternalDrives(self.inventory, scanStarted: started) }
                 if self.browsing && !self.pending {

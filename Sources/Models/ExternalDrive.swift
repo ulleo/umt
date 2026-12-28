@@ -153,9 +153,24 @@ struct ExternalInventory: Equatable {
     let drives: [ExternalDrive]
     let enclosures: [DriveEnclosure]
     let direct: [ExternalDrive]
+    let hasCompleteVolumes: Bool
+    private let ownerIndices: [String: Int]
 
     init(_ drives: [ExternalDrive]) {
         self.drives = drives
+        hasCompleteVolumes = drives.allSatisfy { $0.volumes != nil }
+        var owners = [String: Int]()
+        if hasCompleteVolumes {
+            var seen = Set<String>()
+            for (index, drive) in drives.enumerated() {
+                for volume in drive.volumes ?? [] {
+                    guard let uuid = volume.uuid else { continue }
+                    // Every occurrence after the first keeps the UUID ambiguous, even on the same drive.
+                    owners[uuid] = seen.insert(uuid).inserted ? index : nil
+                }
+            }
+        }
+        ownerIndices = owners
         let groups = Dictionary(grouping: drives) { drive in drive.usb.map { $0.hubID ?? $0.bridgeID } }
         // Multiple physical media on one USB bridge can be grouped even without a port map.
         enclosures = groups.compactMap { id, members in
@@ -183,14 +198,8 @@ struct ExternalInventory: Equatable {
         return parts.joined(separator: " · ")
     }
 
-    var hasCompleteVolumes: Bool { drives.allSatisfy { $0.volumes != nil } }
-
     func owner(of uuid: String) -> ExternalDrive? {
-        guard hasCompleteVolumes else { return nil }
-        let matches = drives.flatMap { drive in
-            (drive.volumes ?? []).filter { $0.uuid == uuid }.map { _ in drive }
-        }
-        return matches.count == 1 ? matches[0] : nil
+        ownerIndices[uuid].map { drives[$0] }
     }
 
     // Conflicting observations invalidate actions. Only a volume query can enable them.
