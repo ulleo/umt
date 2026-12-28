@@ -27,7 +27,8 @@ for test in "${TEST_FILES[@]}"; do
         for requested in "$@"; do if [[ "$requested" == "$name" ]]; then selected=true; break; fi; done
         if [[ "$selected" == false ]]; then continue; fi
     fi
-    swiftc -sdk "$SDK" -target arm64-apple-macos12.0 "${SOURCES[@]}" "$test" \
+    # Compile each standalone suite in one frontend pass, keeping debug checks enabled.
+    swiftc -whole-module-optimization -Onone -sdk "$SDK" -target arm64-apple-macos12.0 "${SOURCES[@]}" "$test" \
         -import-objc-header "$SDK/System/Library/Frameworks/IOKit.framework/Headers/storage/nvme/NVMeSMARTLibExternal.h" \
         -o "$TEST_BUILD_DIR/$name"
     "$TEST_BUILD_DIR/$name"
