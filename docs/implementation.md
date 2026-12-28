@@ -83,6 +83,8 @@
 - [我的卷详情](../Sources/Views/VolumeDetail.swift) 和[硬盘详情](../Sources/Views/ExternalDriveDetail.swift) 共用 `MountedFolder`。前者核对配置卷的 UUID、设备和所属连接，后者可直接打开未配置的已挂载卷。只读卷也可打开。
 - 点击时检查整盘和目标卷两个 IOMedia 注册 ID 仍存在，使用 `MNT_NOWAIT` 核对内核挂载表中设备与实际路径，再交给 Finder。路径改变、状态失效或连接更换时停止，不回退到目标目录或上次挂载点。
 
+每份完整物理清单只建立一次卷 UUID 归属索引，供连接变化核对和详情跳转复用。隐藏卷参与判重，同盘重复也不关联。扫描窗口直接采用核对后的清单，其余窗口通过共享更新接收，避免发起窗口重复发布同一次扫描。
+
 对应 `DriveVolumesTests`、`ExternalDriveTests`。
 
 ## 系统默认挂载
