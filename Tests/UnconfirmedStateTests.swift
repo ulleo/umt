@@ -3,9 +3,9 @@ import Foundation
 private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
     guard condition() else { fatalError(message) }
 }
-private func refresh(_ manager: DiskManager) {
+private func refresh(_ manager: DiskManager, recheckStopped: Bool = true) {
     var completed = false
-    manager.loadConfig { completed = true }
+    manager.loadConfig(recheckStopped: recheckStopped) { completed = true }
     let deadline = Date().addingTimeInterval(3)
     while !completed && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     expect(completed, "refresh must complete even when a volume query fails")
@@ -83,5 +83,55 @@ struct UnconfirmedStateTests {
         expect(retried.isStateConfirmed && retried.canMount && !retried.canUnmount && !retried.needsRemount, "successful retry must restore operations appropriate for the newly confirmed unmounted state")
         expect(!retried.isTimeout && retried.queryFailureMessage == nil && retried.currentMount.isEmpty && retried.usage == nil, "successful retry must replace history and clear the failure")
         print("PASS: timeout retains reference information, isolates failures and refresh restores operations")
+
+        var queries = 0
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        var pauseSibling = false
+        let readded = DiskManager(configURL: config, queryDisk: { disk in
+            guard disk.uuid == uuid else {
+                if pauseSibling {
+                    pauseSibling = false
+                    started.signal()
+                    expect(release.wait(timeout: .now() + 5) == .success, "release the sibling query")
+                }
+                return disk
+            }
+            queries += 1
+            if queries == 1 { return confirmed }
+            if queries == 2 || queries == 5 { throw VolumeQueryFailure.timedOut }
+            return disk
+        })
+        refresh(readded)
+        refresh(readded)
+        expect(readded.disks[0].isTimeout && readded.disks[0].hasConfirmedInformation, "retain history before removal")
+        pauseSibling = true
+        readded.loadConfig(recheckStopped: false)
+        expect(started.wait(timeout: .now() + 3) == .success, "pause a refresh with a stopped volume")
+        expect(readded.deleteDisk(uuid: uuid), "remove the stopped configuration")
+        expect(readded.addDisk(uuid: uuid.lowercased(), mountPoint: target + " new").success, "save a new target")
+        release.signal()
+        refresh(readded, recheckStopped: false)
+        let restored = readded.disks[1]
+        expect(queries == 2 && restored.requiresManualRefresh && restored.isTimeout && !restored.canMount &&
+               restored.mountPoint == target + " new" && !restored.hasConfirmedInformation &&
+               restored.device.isEmpty && restored.currentMount.isEmpty && restored.usage == nil,
+               "re-adding a UUID cannot retry the query or revive stale information")
+        expect(readded.disks[0].canMount, "another volume still refreshes")
+        refresh(readded)
+        expect(queries == 3 && readded.disks[1].canMount, "a separate manual refresh lifts the hold")
+        expect(readded.deleteDisk(uuid: uuid) && readded.addDisk(uuid: uuid, mountPoint: target).success,
+               "a verified UUID can be saved again")
+        refresh(readded, recheckStopped: false)
+        expect(queries == 4 && readded.disks[1].canMount, "a cleared hold must not return")
+        refresh(readded)
+        try "\(secondUUID):\(target) second\n".write(to: config, atomically: true, encoding: .utf8)
+        expect(readded.addDisk(uuid: uuid, mountPoint: target + " replacement").success,
+               "the configuration was removed externally before the window refreshed")
+        expect(readded.disks.map(\.uuid) == [secondUUID, uuid], "the old row must not coexist with its replacement")
+        refresh(readded, recheckStopped: false)
+        expect(queries == 5 && readded.disks[1].isTimeout && !readded.disks[1].hasConfirmedInformation,
+               "replacing an externally removed entry cannot reuse its last confirmed state")
+        print("PASS: removing and re-adding a timed-out volume preserves the hold until manual verification")
     }
 }

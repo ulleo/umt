@@ -34,6 +34,19 @@ class DiskManager: ObservableObject {
     @Published private(set) var latestScan: (started: DispatchTime, inventory: ExternalInventory)?
     private var refreshStarted = DispatchTime.now()
     private var manualRecheck: DispatchTime?
+    // A removed configuration can return in this process. Retain the stop reason,
+    // never the deleted target, device or last mount as evidence for the new entry.
+    private struct StoppedQuery {
+        let time = DispatchTime.now()
+        let state: VolumeQueryState
+        let isTimeout: Bool
+
+        func apply(to disk: inout DiskInfo) {
+            disk.queryState = state
+            disk.isTimeout = isTimeout
+        }
+    }
+    private var stoppedQueries: [String: StoppedQuery] = [:]
     // In-flight queries must not outlive evidence of a changed mount, even if
     // the next scan of that device is incomplete. Never use this to enable an action.
     private var invalidatedDrives: [UInt64: DispatchTime] = [:]
@@ -251,12 +264,26 @@ class DiskManager: ObservableObject {
         let revision = configurationRevision
         // A queued refresh can predate an external request's timeout. Even a
         // lookup for a different UUID could probe that drive via the fallback list.
-        let stopped = timedOutDriveRequests.filter { _, timeout in
+        func shouldHold(_ time: DispatchTime) -> Bool {
             guard let manualRecheck else { return true }
-            return manualRecheck <= timeout.time
+            return manualRecheck <= time
         }
+        let stopped = timedOutDriveRequests.filter { shouldHold($0.value.time) }
         let stoppedUUIDs = Set(stopped.values.flatMap(\.members))
-        let allowInventory = latestScan?.inventory.drives.contains { stopped[$0.id] != nil } != true
+        let held = stoppedQueries.filter { shouldHold($0.value.time) }
+        func canEnumerate() -> Bool {
+            guard let scan = self.latestScan else { return held.isEmpty }
+            guard held.values.allSatisfy({ scan.started > $0.time }) else { return false }
+            for drive in scan.inventory.drives {
+                guard stopped[drive.id] == nil else { return false }
+                if held.isEmpty { continue }
+                guard let volumes = drive.volumes else { return false }
+                for volume in volumes {
+                    guard let uuid = volume.uuid, held[uuid] == nil else { return false }
+                }
+            }
+            return true
+        }
         let pendingAtStart = pendingRefreshResults
         DispatchQueue.global().async { [weak self] in
             guard let self = self else { return }
@@ -284,10 +311,14 @@ class DiskManager: ObservableObject {
                     let mountPoint = entry.mountPoint
 
                     // An entry saved outside this window may not be in the previous disk list.
-                    if stoppedUUIDs.contains(uuid), pending[uuid] == nil {
+                    if pending[uuid] == nil, stoppedUUIDs.contains(uuid) || held[uuid] != nil {
                         var disk = DiskInfo(uuid: uuid, volumeName: "", mountPoint: mountPoint, device: "",
                                             currentMount: "", isMounted: false, hasConfirmedInformation: false)
-                        disk.markDriveTimeout()
+                        if let stop = held[uuid] {
+                            stop.apply(to: &disk)
+                        } else {
+                            disk.markDriveTimeout()
+                        }
                         pending[uuid] = disk
                     }
                     // Even normalizing the configured directory can access a stalled mount.
@@ -325,7 +356,8 @@ class DiskManager: ObservableObject {
                 }
             }
             
-            self.queryDiskInfo(disks: newDisks, revision: revision, pending: pending, allowInventory: allowInventory) { queriedDisks in
+            self.queryDiskInfo(disks: newDisks, revision: revision, pending: pending,
+                               excluding: stoppedUUIDs.union(held.keys), canEnumerate: canEnumerate) { queriedDisks in
                 self.finishRefresh(revision: revision, disks: queriedDisks)
             }
         }
@@ -343,9 +375,10 @@ class DiskManager: ObservableObject {
             return
         }
         guard revision == configurationRevision else {
-            // Preserve observations of unaffected volumes across a restart of this same refresh.
+            // Timeouts were recorded separately. Never copy a stopped entry's
+            // old device and mount into a configuration saved during this refresh.
             for disk in disks ?? [] where canKeepObservation(for: disk.uuid, revision: revision) {
-                if disk.isTimeout || (disk.isStateConfirmed && disk.usage != nil && !changesDuringRefresh.removed.contains(disk.uuid)) {
+                if disk.isStateConfirmed && disk.usage != nil && !changesDuringRefresh.removed.contains(disk.uuid) {
                     pendingRefreshResults[disk.uuid] = disk
                 }
             }
@@ -358,15 +391,16 @@ class DiskManager: ObservableObject {
                 if hasConflictingScan(for: disk, since: refreshStarted) {
                     disk.queryState = .connectionChanged
                 }
-                guard !disk.isStateConfirmed,
-                      var previous = self.disks.first(where: { $0.uuid == disk.uuid }) else { return disk }
+                guard !disk.isStateConfirmed else { return disk }
+                let prior = self.disks.first(where: { $0.uuid == disk.uuid })
                 // A failed manual lookup is not confirmation. Keep the new
                 // diagnostic, even if there was never a readable first sample.
-                if previous.requiresManualRefresh, disk.queryState != .offline, !disk.requiresManualRefresh,
+                if prior?.requiresManualRefresh == true || stoppedQueries[disk.uuid] != nil,
+                   disk.queryState != .offline, !disk.requiresManualRefresh,
                    let reason = disk.queryFailureMessage {
                     disk.queryState = .manualRefreshRequired(reason: reason)
                 }
-                guard previous.hasConfirmedInformation else { return disk }
+                guard var previous = prior, previous.hasConfirmedInformation else { return disk }
                 previous.mountPoint = disk.mountPoint
                 previous.queryState = disk.queryState
                 previous.isTimeout = disk.isTimeout
@@ -379,6 +413,7 @@ class DiskManager: ObservableObject {
         if disks != nil {
             // A sibling's failed query must not put a verified volume back on hold.
             let verified = Set(self.disks.filter { $0.isStateConfirmed || $0.queryState == .offline }.map(\.uuid))
+            for uuid in verified { stoppedQueries.removeValue(forKey: uuid) }
             timedOutDriveRequests = timedOutDriveRequests.compactMapValues { timeout in
                 guard !timeout.members.isEmpty else { return timeout } // No UUID: require an external scan.
                 let pending = timeout.members.subtracting(verified)
@@ -403,18 +438,23 @@ class DiskManager: ObservableObject {
     }
 
     private func queryDiskInfo(disks: [DiskInfo], revision: Int? = nil, pending: [String: DiskInfo] = [:],
-                               allowInventory: Bool = true, previous: DiskInfo? = nil, deadline: TimeInterval? = nil,
+                               excluding stopped: Set<String> = [], canEnumerate: @escaping () -> Bool = { true },
+                               previous: DiskInfo? = nil, deadline: TimeInterval? = nil,
                                completion: @escaping ([DiskInfo]) -> Void) {
         let group = DispatchGroup()
         let lock = NSLock()
         let verifying = revision == nil
-        let query = VolumeQuery(deadline: deadline) { executable, arguments, timeout in
-            // Stop before launching the next command (especially df) on an obsolete snapshot.
-            if let revision = revision, !DispatchQueue.main.sync(execute: { revision == self.configurationRevision }) {
-                return CommandResult(outcome: .launchFailed("刷新已失效"))
+        func makeQuery(forInventory: Bool) -> VolumeQuery {
+            var query = VolumeQuery(deadline: deadline, execute: self.executeCommand)
+            query.canStart = {
+                guard let revision else { return true }
+                return DispatchQueue.main.sync {
+                    revision == self.configurationRevision && (!forInventory || canEnumerate())
+                }
             }
-            return self.executeCommand(executable, arguments, timeout)
+            return query
         }
+        let query = makeQuery(forInventory: false)
         var results: [String: Result<DiskInfo, VolumeQueryFailure>] = [:]
         var fallbacks: [VolumeQuery.InventoryFallback] = []
         func record(_ result: Result<DiskInfo, VolumeQueryFailure>, for disk: DiskInfo) {
@@ -422,11 +462,12 @@ class DiskManager: ObservableObject {
             // Stop queued work immediately, keeping the current configuration and last known details.
             if let revision = revision, case .failure(.timedOut) = result {
                 DispatchQueue.main.async {
-                    guard self.canKeepObservation(for: disk.uuid, revision: revision),
-                          let index = self.disks.firstIndex(where: { $0.uuid == disk.uuid }) else { return }
+                    guard self.canKeepObservation(for: disk.uuid, revision: revision) else { return }
+                    let stop = StoppedQuery(state: .unconfirmed(reason: VolumeQueryFailure.timedOut.message), isTimeout: true)
+                    self.stoppedQueries[disk.uuid] = stop
+                    guard let index = self.disks.firstIndex(where: { $0.uuid == disk.uuid }) else { return }
                     var stopped = self.disks[index]
-                    stopped.queryState = .unconfirmed(reason: VolumeQueryFailure.timedOut.message)
-                    stopped.isTimeout = true
+                    stop.apply(to: &stopped)
                     self.pendingRefreshResults[disk.uuid] = stopped
                     self.disks[index] = stopped
                 }
@@ -482,9 +523,9 @@ class DiskManager: ObservableObject {
             // An inventory walks every device. Wait for all direct lookups, including df,
             // and share at most one scan among the volumes whose UUID lookup failed.
             let timedOut = results.values.contains { if case .failure(.timedOut) = $0 { return true }; return false }
-            if allowInventory && !fallbacks.isEmpty && !timedOut && pending.values.allSatisfy(\.isStateConfirmed) {
+            if !fallbacks.isEmpty && !timedOut && pending.values.allSatisfy(\.isStateConfirmed) {
                 let direct = results.values.compactMap { try? $0.get() }
-                let inventory = query.refreshFromInventory(fallbacks, confirmed: direct)
+                let inventory = makeQuery(forInventory: true).refreshFromInventory(fallbacks, confirmed: direct, excluding: stopped)
                 for disk in direct {
                     if let observed = inventory[disk.uuid] { record(observed, for: disk) }
                 }
@@ -863,12 +904,19 @@ class DiskManager: ObservableObject {
             }
             self.verifyOperationState(disk: disk, operation: operation, outcome: outcome) { observation, verificationFailure, started in
                 var verified = observation
+                if verified.requiresManualRefresh {
+                    self.stoppedQueries[uuid] = StoppedQuery(state: verified.queryState, isTimeout: verified.isTimeout)
+                }
                 if let index = self.disks.firstIndex(where: { $0.uuid == uuid }) {
                     if verified.isStateConfirmed || verified.queryState == .offline,
                        self.disks[index].queryState == .connectionChanged {
                         verified.queryState = .connectionChanged
                     }
                     var updated = verified
+                    if let stop = self.stoppedQueries[uuid], !self.disks[index].hasConfirmedInformation {
+                        updated = self.disks[index]
+                        stop.apply(to: &updated)
+                    }
                     updated.mountPoint = self.disks[index].mountPoint
                     self.disks[index] = updated
                     if let started, updated.isStateConfirmed { self.recordQueries([updated], started: started) }
@@ -1092,11 +1140,14 @@ class DiskManager: ObservableObject {
                                  device: "", currentMount: "", isMounted: false,
                                  queryState: .unconfirmed(reason: "尚未查询"), hasConfirmedInformation: false)
             // Another window can save a previously opened sheet after a drive request timed out.
-            if timedOutDriveRequests.values.contains(where: { $0.members.contains(uuid) }) {
+            if let stop = stoppedQueries[uuid] {
+                stop.apply(to: &added)
+            } else if timedOutDriveRequests.values.contains(where: { $0.members.contains(uuid) }) {
                 added.markDriveTimeout()
-                if isLoading { pendingRefreshResults[uuid] = added }
             }
-            disks.append(added)
+            if isLoading { pendingRefreshResults[uuid] = added.requiresManualRefresh ? added : nil }
+            // The file can lose an entry before the window sees its removal.
+            disks = disks.filter { $0.uuid != uuid } + [added]
             loadConfig(recheckStopped: false)
             logger.info("添加硬盘配置：\(uuid) -> \(resolvedMountPoint)")
             return (true, "")
@@ -1162,6 +1213,7 @@ class DiskManager: ObservableObject {
         do {
             try writeConfiguration(content)
             configurationRevision += 1
+            pendingRefreshResults.removeValue(forKey: uuid)
             disks.removeAll { $0.uuid == uuid }
             logger.info("删除硬盘配置：\(uuid)")
             return true
