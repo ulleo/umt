@@ -28,6 +28,7 @@
 
 - [AddDiskSheet](../Sources/Views/AddDiskSheet.swift) 支持扫描选择和手填卷 UUID。配置以卷 UUID 为键，行内第一个冒号分隔 UUID 和目标路径。加载取首条有效配置。编辑合并同 UUID 的条目，移除会删除全部匹配条目。
 - [DiskManager](../Sources/Services/DiskManager.swift) 写入成功后更新列表。编辑目标不会移动实际挂载点。移除配置不会卸载卷、删除卷内文件或撤销已有授权。
+- 新增和编辑在写入前按授权规则检查解析后的单个目标，避免主目录本身、过长路径或控制字符导致整份配置无法授权。旧配置仍按原规则读取，方便就地修正。授权时另行核对全部目标及重复项。
 - [DiskInfo](../Sources/Models/DiskInfo.swift) 分开保存目标路径、实际路径和查询状态。明确离线、确认未挂载、状态未确认各有含义。上次确认的信息可供参考，不能用来执行操作。
 
 对应 `ConfigurationTests`、`ConfigurationCompatibilityTests`、`ConfigurationUpgradeTests`、`UnconfirmedStateTests`。
