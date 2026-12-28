@@ -166,7 +166,7 @@ class DiskManager: ObservableObject {
     
     func validateMountPoint(_ path: String) -> (valid: Bool, message: String) {
         do {
-            _ = try MountPoint.normalize(path)
+            _ = try MountPolicy.targetForSaving(path)
             return (true, "")
         } catch {
             return (false, error.localizedDescription)
@@ -1069,7 +1069,7 @@ class DiskManager: ObservableObject {
         }
         
         let resolvedMountPoint: String
-        do { resolvedMountPoint = try MountPoint.normalize(mountPoint) }
+        do { resolvedMountPoint = try MountPolicy.targetForSaving(mountPoint) }
         catch { return (false, error.localizedDescription) }
 
         
@@ -1112,7 +1112,7 @@ class DiskManager: ObservableObject {
         }
         let uuid = Self.canonicalUUID(uuid)
         let resolvedMountPoint: String
-        do { resolvedMountPoint = try MountPoint.normalize(newMountPoint) }
+        do { resolvedMountPoint = try MountPolicy.targetForSaving(newMountPoint) }
         catch { return (false, error.localizedDescription) }
 
         
@@ -1204,6 +1204,26 @@ class DiskManager: ObservableObject {
 
 // Only the unprivileged app reads the editable configuration when preparing an approval.
 extension MountPolicy {
+    // Apply approval constraints to new writes. Keep older entries visible for repair.
+    fileprivate static func targetForSaving(_ rawPath: String) throws -> String {
+        let path = try MountPoint.normalize(rawPath)
+        let home = try MountPoint.resolvedPath(FileManager.default.homeDirectoryForCurrentUser.path)
+        try validateTarget(path, home: home)
+        return path
+    }
+
+    private static func validateTarget(_ path: String, home: String) throws {
+        guard path.utf8.starts(with: (home + "/").utf8) else {
+            throw MountPoint.Invalid(message: "请选择用户主目录下的子目录，不能使用主目录本身。")
+        }
+        guard path.utf8.count < MAXPATHLEN else {
+            throw MountPoint.Invalid(message: "目标挂载点路径过长，请缩短路径。")
+        }
+        guard !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw MountPoint.Invalid(message: "目标挂载点不能包含控制字符。")
+        }
+    }
+
     init(configuration: String) throws {
         let home = try MountPoint.resolvedPath(FileManager.default.homeDirectoryForCurrentUser.path)
         var targets = [String: String]()
@@ -1214,9 +1234,8 @@ extension MountPolicy {
                 throw MountPoint.Invalid(message: "配置格式错误或卷 UUID 重复，请检查挂载配置。")
             }
             let path = try MountPoint.normalize(entry.mountPoint, requireExistingLinks: true)
-            guard path.utf8.starts(with: (home + "/").utf8), path.utf8.count < MAXPATHLEN,
-                  !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-                  !targets.values.contains(where: { LoginMountPoint.equivalent($0, path) }) else {
+            try Self.validateTarget(path, home: home)
+            guard !targets.values.contains(where: { LoginMountPoint.equivalent($0, path) }) else {
                 throw MountPoint.Invalid(message: "目标挂载点须为主目录下互不重复的有效子目录。")
             }
             targets[entry.uuid] = path

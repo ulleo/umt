@@ -107,6 +107,10 @@ struct ConfigurationTests {
         let contents = try Data(contentsOf: config)
         let thirdUUID = "32345678-1234-1234-1234-123456789ABC"
         var invalidPaths = [String]()
+        let homeLink = fixture.appendingPathComponent("home")
+        try fm.createSymbolicLink(at: homeLink, withDestinationURL: home)
+        invalidPaths += [home.path, "~/Mounted/..", homeLink.path, "~/Mounted/A\tB",
+                         home.path + String(repeating: "/数据", count: Int(MAXPATHLEN) / 6)]
         for (index, separator) in ["\n", "\r", "\r\n"].enumerated() {
             let unsafe = fixture.appendingPathComponent("Line\(separator)Break")
             let shortcut = fixture.appendingPathComponent("shortcut-\(index)")
@@ -116,13 +120,14 @@ struct ConfigurationTests {
         }
         invalidPaths.append(fixture.path + "/Target\0Suffix")
         for invalid in invalidPaths {
+            expect(!manager.validateMountPoint(invalid).valid, "validation must reject targets that cannot be approved")
             let add = manager.addDisk(uuid: thirdUUID, mountPoint: invalid)
             let edit = manager.updateMountPoint(uuid: uuid, newMountPoint: invalid)
             expect(!add.success && !edit.success, "adding and editing must reject unrepresentable targets, including resolved links")
             let unchanged = try Data(contentsOf: config)
             expect(unchanged == contents && manager.disks == snapshot, "invalid paths must preserve configuration bytes and published state")
         }
-        print("PASS: line breaks and NUL cannot corrupt the saved configuration")
+        print("PASS: invalid targets cannot block approval or corrupt the saved configuration")
         try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         let writeFailure = manager.updateMountPoint(uuid: uuid, newMountPoint: "~/Mounted/Write Failure")
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
@@ -131,5 +136,15 @@ struct ConfigurationTests {
         let contentsAfterFailure = try Data(contentsOf: config)
         expect(contentsAfterFailure == contents, "failed write must retain persisted configuration")
         print("PASS: equivalent target avoids remount, failed write preserves configuration and state")
+
+        try "\(uuid):\(home.path)\n".write(to: config, atomically: true, encoding: .utf8)
+        manager.loadConfig()
+        waitUntil("legacy target must load for repair") { !manager.isLoading }
+        expect(manager.disks.first?.mountPoint == home.path && (try? manager.permissionPolicy()) == nil,
+               "a previously saved home directory stays visible but cannot be approved")
+        expect(manager.updateMountPoint(uuid: uuid, newMountPoint: target).success, "repair a legacy target")
+        let repaired = try manager.permissionPolicy()
+        expect(repaired.targets[uuid] == target, "a repaired configuration can be approved")
+        print("PASS: an old invalid target can still be edited and approved")
     }
 }
