@@ -9,12 +9,14 @@ struct LoginNotice: Codable {
         guard !report.issues.isEmpty else { return nil }
         id = UUID()
         var lines = [String]()
+        var reported = Set<String>()
         for issue in report.issues {
             guard let uuid = issue.uuid else {
                 lines.append(issue.message)
                 continue
             }
-            if let prior = report.operations.first(where: { $0.actual.uuid == uuid && $0.operation.success }) {
+            if reported.insert(uuid).inserted,
+               let prior = report.operations.first(where: { $0.actual.uuid == uuid && $0.operation.success }) {
                 lines.append("\(uuid)：挂载后已核实位置 \(prior.actual.currentMount)")
             }
             lines.append("\(uuid)：\(issue.message)")

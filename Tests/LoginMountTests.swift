@@ -428,6 +428,11 @@ struct LoginMountTests {
             after.issues.map(\.uuid) == [a, b, a, c] && after.issues[0].message.contains(laterPath + "/Moved") &&
             after.issues.dropFirst().allSatisfy { $0.message.contains("卷状态未确认") },
             "later changes and unknown state are separate issues and never replace original results")
+        let lines = LoginNotice(report: after)?.message.components(separatedBy: "\n") ?? []
+        expect(lines.filter { $0 == "\(a)：挂载后已核实位置 \(laterPath)/\(a)" }.count == 1 &&
+               lines.filter { $0.hasPrefix(a) && !$0.contains("挂载后已核实位置") } ==
+               after.issues.filter { $0.uuid == a }.map { "\(a)：\($0.message)" },
+               "summarize a verified mount once and keep each later issue in order")
         print("PASS: later query anomalies are separate and preserve verified operations")
 
         let manual = Login()

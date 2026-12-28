@@ -136,9 +136,9 @@
 
 [LoginTask](../Sources/Services/LoginTask.swift) 控制每次登录只运行一轮。[LoginVolumeDiscovery](../Sources/Services/LoginVolumeDiscovery.swift) 等待 5 秒，首次清单限时 15 秒，之后只限时复查已发现但未就绪的设备。[LoginMounts](../Sources/Services/LoginMounts.swift) 只处理已配置且来源确认的外置卷。已在目标的卷保持原样，包括只读 NTFS。明确内置或离线的卷跳过，冲突或状态不明时报告原因。
 
-手动操作与登录任务共用卷锁，手动处理过的卷退出本轮。关闭开关后，完成已开始的卷及核实，停止后续卷。[LoginNotifications](../Sources/Services/LoginNotifications.swift) 每轮最多发一条异常汇总。未送达时保留最新一条，下次手动打开补显一次。
 首次扫描检查全部候选卷。单卷预检和卸载后复查仍使用完整清单核对卷 UUID、目标冲突和已占用的路径，只对当前卷比较实际位置、检查目标目录，避免反复打开其他卷的目标目录。执行前仍独立复核目标并按需创建目录。
 
+手动操作与登录任务共用卷锁，手动处理过的卷退出本轮。关闭开关后，完成已开始的卷及核实，停止后续卷。[LoginNotifications](../Sources/Services/LoginNotifications.swift) 每轮最多发一条异常汇总。同一卷挂载成功后又出现多次异常时，首次报告该卷时列出已核实的位置，后续按顺序保留每条异常，避免重复显示同一次挂载。未送达时保留最新一条，下次手动打开补显一次。
 
 对应 `LoginTaskTests`、`LoginVolumeDiscoveryTests`、`LoginSourcePathTests`、`LoginMountTests`、`LoginCoordinationTests`、`LoginNotificationTests`。
 
