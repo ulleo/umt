@@ -63,6 +63,7 @@ struct VolumeQuery {
     private static let commandSlots = DispatchSemaphore(value: 4)
     private let execute: CommandExecuting
     private let deadline: TimeInterval?
+    var canStart: () -> Bool = { true }
     init(deadline: TimeInterval? = nil,
          execute: @escaping CommandExecuting = { CommandRunner().run(executable: $0, arguments: $1, timeout: $2) }) {
         self.deadline = deadline
@@ -70,7 +71,9 @@ struct VolumeQuery {
     }
 
     func details(identifier: String, timeout: TimeInterval = 3) throws -> VolumeDetails {
-        let detail = try volume(from: info(identifier, timeout: timeout))
+        let raw = try info(identifier, timeout: timeout)
+        try validateDevice(raw)
+        let detail = try volume(from: raw)
         if let requested = UUID(uuidString: identifier), detail.uuid != requested.uuidString {
             throw VolumeQueryFailure.malformed("卷 UUID 与请求不一致")
         }
@@ -102,13 +105,14 @@ struct VolumeQuery {
     }
 
     // The caller waits for every UUID lookup before deciding whether a scan could revisit a timed-out device.
-    func refreshFromInventory(_ pending: [InventoryFallback], confirmed: [DiskInfo] = []) -> [String: Result<DiskInfo, VolumeQueryFailure>] {
+    func refreshFromInventory(_ pending: [InventoryFallback], confirmed: [DiskInfo] = [],
+                              excluding stopped: Set<String> = []) -> [String: Result<DiskInfo, VolumeQueryFailure>] {
         guard !pending.isEmpty else { return [:] }
         var volumes: [String: [String: Any]] = [:]
         var duplicates = Set<String>()
         var results: [String: Result<DiskInfo, VolumeQueryFailure>] = [:]
         do {
-            let inventory = try enumerate(confirmingAbsence: true)
+            let inventory = try enumerate(confirmingAbsence: true, excluding: stopped)
             for raw in inventory.details.values {
                 guard let uuid = (raw["VolumeUUID"] as? String)?.uppercased() else { continue }
                 if volumes.updateValue(raw, forKey: uuid) != nil {
@@ -158,6 +162,9 @@ struct VolumeQuery {
                 guard let raw = volumes[uuid.uppercased()] else { throw VolumeQueryFailure.offline }
                 let detail = try volume(from: raw)
                 results[uuid] = .success(try refresh(item.configured, with: detail, for: .display(recent: item.recent)))
+            } catch is CancellationError {
+                // The capacity command never started. Keep the original UUID lookup failure.
+                break
             } catch {
                 let failure = error as? VolumeQueryFailure ?? .failed(error.localizedDescription)
                 results[uuid] = .failure(failure)
@@ -242,7 +249,7 @@ struct VolumeQuery {
 
         // list and apfs list can expose a clone even when its info query failed.
         func hasConflictingIdentity(_ uuid: String, device: String) -> Bool {
-            unidentifiedUUIDs.contains(uuid) || (uuids[device]?.count ?? 0) > 1 ||
+            unidentifiedUUIDs.contains(uuid) || uuids[device]?.contains(where: { $0 != uuid }) == true ||
                 uuids.contains { $0.key != device && $0.value.contains(uuid) }
         }
     }
@@ -323,7 +330,8 @@ struct VolumeQuery {
         return result
     }
 
-    private func enumerate(login: LoginTiming? = nil, confirmingAbsence: Bool = false) throws -> Inventory {
+    private func enumerate(login: LoginTiming? = nil, confirmingAbsence: Bool = false,
+                           excluding stopped: Set<String> = []) throws -> Inventory {
         let forLogin = login != nil
         let requireIdentity = forLogin || confirmingAbsence
         // Allow for a cold start only on the first login scan. Preflight and helper scans recheck a device.
@@ -359,10 +367,31 @@ struct VolumeQuery {
         var seen: Set<String> = []
         var pending: [String] = []
         var stopFallback = false
+        func interruptFallback() {
+            // No command failed on the skipped device. Preserve direct results and
+            // any contradictory evidence already obtained from this partial list.
+            stopFallback = true
+            inventory.issues.append(VolumeScanIssue(device: nil, failure: .failed("已停止回退查询")))
+        }
+        // A malformed reply cannot establish a mount, but can contradict an earlier
+        // device identity. Keep this evidence before checking device or container fields.
+        func checkStoppedVolume(_ raw: [String: Any], key: String) {
+            guard !stopped.isEmpty, let uuid = (raw[key] as? String)?.uppercased(), stopped.contains(uuid) else { return }
+            if let device = raw["DeviceIdentifier"] as? String, !device.isEmpty {
+                inventory.uuids[device, default: []].insert(uuid)
+            }
+            if !stopFallback { interruptFallback() }
+        }
+        if !stopped.isEmpty && (!inventory.unidentifiedUUIDs.isDisjoint(with: stopped) ||
+            inventory.uuids.values.contains(where: { !$0.isDisjoint(with: stopped) })) {
+            interruptFallback()
+        }
         func read(_ device: String, timeout: TimeInterval = 3) {
             guard login?.isCancelled() != true else { return }
             do {
                 let raw = try info(device, timeout: timeout)
+                checkStoppedVolume(raw, key: "VolumeUUID")
+                try validateDevice(raw)
                 let apfs = raw["APFSContainerReference"] != nil || fileSystemName(raw).flatMap(VolumeFileSystem.init(name:)) == .apfs
                 if apfs || (requireIdentity && (raw["Content"] as? String)?.hasPrefix("Apple_APFS") == true) { needsAPFS = true }
                 if requireIdentity {
@@ -390,6 +419,8 @@ struct VolumeQuery {
                    fileSystemName(raw) == nil || (!apfs && externalAtLogin(device, inventory: inventory) == nil) {
                     pending.append(device)
                 }
+            } catch is CancellationError {
+                interruptFallback()
             } catch {
                 let failure = error as? VolumeQueryFailure ?? .failed(error.localizedDescription)
                 // An incomplete fallback cannot prove absence. Return the timeout to
@@ -417,6 +448,13 @@ struct VolumeQuery {
             do {
                 let apfs = try propertyList(arguments: ["apfs", "list", "-plist"])
                 guard let containers = apfs["Containers"] as? [[String: Any]] else { throw VolumeQueryFailure.malformed("APFS 容器关系") }
+                if !stopped.isEmpty {
+                    for container in containers {
+                        for volume in container["Volumes"] as? [[String: Any]] ?? [] {
+                            checkStoppedVolume(volume, key: "APFSVolumeUUID")
+                        }
+                    }
+                }
                 for container in containers {
                     let reference = container["ContainerReference"] as? String
                     var volumes = container["Volumes"] as? [[String: Any]]
@@ -556,12 +594,14 @@ struct VolumeQuery {
     }
 
     private func info(_ identifier: String, timeout: TimeInterval = 3) throws -> [String: Any] {
-        let result = try propertyList(arguments: ["info", "-plist", identifier], timeout: timeout)
+        try propertyList(arguments: ["info", "-plist", identifier], timeout: timeout)
+    }
+
+    private func validateDevice(_ result: [String: Any]) throws {
         guard let device = result["DeviceIdentifier"] as? String,
               device.range(of: "^disk[0-9]+(s[0-9]+)*$", options: .regularExpression) != nil else {
             throw VolumeQueryFailure.malformed("卷详情缺少有效的设备标识")
         }
-        return result
     }
 
     private func fileSystemName(_ raw: [String: Any]) -> String? {
@@ -612,6 +652,7 @@ struct VolumeQuery {
             throw VolumeQueryFailure.timedOut
         }
         defer { Self.commandSlots.signal() }
+        guard canStart() else { throw CancellationError() }
         let remaining = deadline.map { min(timeout, $0 - ProcessInfo.processInfo.systemUptime) } ?? timeout
         guard remaining > 0 else { throw VolumeQueryFailure.timedOut }
         let result = execute(executable, arguments, remaining)

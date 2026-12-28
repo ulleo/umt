@@ -230,5 +230,74 @@ struct DefaultVolumeMountTests {
         waitUntil { !reopened.isLoading }
         precondition(calls == [other, uuid, "list"], "a separate manual recheck may inspect the volume")
         print("PASS: automatic discovery cannot revisit a stalled external volume through fallback or a new UUID entry")
+
+        calls.removeAll()
+        var duringLookup: ((String) -> Void)?
+        let neighbor = UUID().uuidString
+        let changedConfig = DiskManager(configURL: config, executeCommand: { path, args, _ in
+            let request = path == "/bin/df" ? "df" : (args.first == "list" ? "list" : args.last!)
+            DispatchQueue.main.sync {
+                calls.append(request)
+                duringLookup?(request)
+            }
+            func reply(_ fields: [String: Any]) -> CommandResult {
+                CommandResult(outcome: .exited(0), stdout: try! PropertyListSerialization.data(
+                    fromPropertyList: fields, format: .xml, options: 0))
+            }
+            if request == "list" {
+                return reply(["AllDisks": ["disk55s1"]])
+            }
+            if request == neighbor {
+                return reply(["DeviceIdentifier": "disk55s1", "VolumeUUID": neighbor, "FilesystemType": "hfs"])
+            }
+            if request == "disk55s1" {
+                return reply(["DeviceIdentifier": request, "VolumeUUID": other, "FilesystemType": "hfs",
+                              "MountPoint": location.path])
+            }
+            return CommandResult(outcome: request == uuid ? .timedOut : .exited(1), stderr: Data("lookup failed".utf8))
+        })
+        changedConfig.reconcileConnections(ExternalInventory([drive]))
+        changedConfig.loadConfig()
+        waitUntil { !changedConfig.isLoading }
+        precondition(changedConfig.deleteDisk(uuid: uuid))
+        precondition(changedConfig.addDisk(uuid: other, mountPoint: "~/umt-test-other").success)
+        waitUntil { !changedConfig.isLoading }
+        precondition(calls == [uuid, other], "a fallback would revisit the still-connected volume after removal")
+        var unidentified = drive
+        unidentified.volumes = [unknownID]
+        changedConfig.reconcileConnections(ExternalInventory([unidentified]))
+        changedConfig.loadConfig(recheckStopped: false)
+        waitUntil { !changedConfig.isLoading }
+        precondition(calls == [uuid, other, other], "a missing UUID does not prove the stopped volume was removed")
+        changedConfig.reconcileConnections(ExternalInventory([]))
+        changedConfig.loadConfig(recheckStopped: false)
+        waitUntil { !changedConfig.isLoading }
+        let sequence = [other, "list", "disk55s1", "df"]
+        precondition(calls.suffix(4) == sequence, "a fresh empty inventory permits fallback")
+        for (index, step) in sequence.dropLast().enumerated() {
+            calls.removeAll()
+            changedConfig.reconcileConnections(ExternalInventory([]))
+            duringLookup = { if $0 == step { changedConfig.reconcileConnections(ExternalInventory([drive])) } }
+            changedConfig.loadConfig(recheckStopped: false)
+            waitUntil { !changedConfig.isLoading }
+            duringLookup = nil
+            precondition(calls == Array(sequence.prefix(index + 1)) &&
+                         changedConfig.disks.first?.queryFailureMessage == "lookup failed",
+                         "a returning volume must block the next command during fallback")
+        }
+        changedConfig.reconcileConnections(ExternalInventory([]))
+        duringLookup = { if $0 == "list" { changedConfig.reconcileConnections(ExternalInventory([drive])) } }
+        precondition(changedConfig.addDisk(uuid: neighbor, mountPoint: "~/umt-test-neighbor").success)
+        waitUntil { !changedConfig.isLoading }
+        duringLookup = nil
+        precondition(changedConfig.disks.last?.canMount == true,
+                     "an interrupted inventory does not invalidate an independent successful lookup")
+        calls.removeAll()
+        try contents.write(to: config, atomically: true, encoding: .utf8)
+        changedConfig.loadConfig(recheckStopped: false)
+        waitUntil { !changedConfig.isLoading }
+        precondition(calls.isEmpty && changedConfig.disks.first?.isTimeout == true,
+                     "an externally restored configuration must retain the query timeout")
+        print("PASS: removing a configuration cannot bypass a volume query timeout through fallback or reload")
     }
 }

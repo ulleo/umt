@@ -264,6 +264,47 @@ struct VolumeQueryTests {
                commands.calls == [lookup, list, device], "inventory recovery may reuse the same mount's in-flight capacity")
         print("PASS: failed display lookups share one inventory and preserve in-flight capacity")
 
+        let held: Set<String> = [UUID().uuidString]
+        let blocked = held.first!.lowercased()
+        let listed = ["DeviceIdentifier": "disk98s1", "VolumeUUID": blocked]
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisksAndPartitions": [listed]]))
+        commands.calls = []
+        let stopped = query.refreshFromInventory([recent], excluding: held)
+        expect(commands.calls == [list] && stopped[configured.uuid] == .failure(.failed("lookup failed")),
+               "a stopped UUID identified in list must prevent all device queries")
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisksAndPartitions": [
+            ["DeviceIdentifier": refreshed.device, "VolumeUUID": blocked]
+        ]]))
+        commands.calls = []
+        let replaced = query.refreshFromInventory([pending[1]], confirmed: [refreshed], excluding: held)
+        guard case .failure? = replaced[configured.uuid], commands.calls == [list] else {
+            fatalError("a different UUID on the same device invalidates a direct result even when fallback stops")
+        }
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisks": ["disk98s1", "disk99s1"]]))
+        for fields in [listed, ["DeviceIdentifier": "disk99s1", "VolumeUUID": blocked], ["VolumeUUID": blocked]] {
+            commands.outputs["info|-plist|disk98s1"] = CommandResult(outcome: .exited(0), stdout: plist(fields))
+            commands.calls = []
+            let observed = query.refreshFromInventory([pending[1]], confirmed: [refreshed], excluding: held)
+            expect(commands.calls == [list, "info|-plist|disk98s1"], "a held UUID stops queries even if the device is inconsistent")
+            if fields["DeviceIdentifier"] == refreshed.device {
+                guard case .failure? = observed[refreshed.uuid] else {
+                    fatalError("a reported device conflict must invalidate the earlier direct result")
+                }
+            }
+        }
+        commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisks": [], "APFSVolumes": []]))
+        for complete in [true, false] {
+            var container: [String: Any] = ["Volumes": [["DeviceIdentifier": refreshed.device, "APFSVolumeUUID": blocked]]]
+            if complete { container["ContainerReference"] = "disk99" }
+            commands.outputs["apfs|list|-plist"] = CommandResult(outcome: .exited(0), stdout: plist(["Containers": [container]]))
+            commands.calls = []
+            let apfs = query.refreshFromInventory([pending[1]], confirmed: [refreshed], excluding: held)
+            guard case .failure? = apfs[refreshed.uuid], commands.calls == [list, "apfs|list|-plist"] else {
+                fatalError("stop and retain UUID conflicts even when the APFS container is incomplete")
+            }
+        }
+        print("PASS: explicit identity evidence stops automatic fallback as soon as a held volume is recognized")
+
         commands.calls = []
         commands.outputs[list] = CommandResult(outcome: .exited(0), stdout: plist(["AllDisks": ["disk99s1", "disk98s1"]]))
         commands.outputs["info|-plist|disk98s1"] = CommandResult(outcome: .exited(0), stdout: plist([

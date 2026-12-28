@@ -159,6 +159,8 @@ struct OperationCommandTests {
         let legacy = directory.appendingPathComponent("legacy.conf")
         try "\(uuid):~/\(target.lastPathComponent)\n".write(to: legacy, atomically: true, encoding: .utf8)
         var lookupFailure: VolumeQueryFailure?
+        let commandStarted = DispatchSemaphore(value: 0)
+        let finishCommand = DispatchSemaphore(value: 0)
         let pending = DiskManager(configURL: legacy, queryDisk: { disk in
             if let lookupFailure { throw lookupFailure }
             var result = disk
@@ -169,6 +171,8 @@ struct OperationCommandTests {
             if executable == Constants.diskUtilPath {
                 return CommandResult(outcome: .exited(0), stdout: metadata(arguments: arguments, uuid: uuid, fileSystem: "exFAT"))
             }
+            commandStarted.signal()
+            expect(finishCommand.wait(timeout: .now() + 5) == .success, "release the simulated mount")
             return CommandResult(outcome: .timedOut, processExited: false)
         })
         pending.loadConfig()
@@ -176,7 +180,15 @@ struct OperationCommandTests {
         pending.performOperation(uuid: uuid, operation: .mount)
         var refreshed = false
         pending.loadConfig { refreshed = true }
+        expect(commandStarted.wait(timeout: .now() + 3) == .success, "the mount must start")
+        expect(pending.deleteDisk(uuid: uuid) && pending.addDisk(uuid: uuid, mountPoint: target.path + "-new").success,
+               "replace a configuration while a command is running")
+        let newSpelling = "~/\(target.lastPathComponent)-new"
+        try "\(uuid):\(newSpelling)\n".write(to: legacy, atomically: true, encoding: .utf8)
+        finishCommand.signal()
         waitUntil("refresh queued during the mount must complete") { refreshed }
+        expect(!pending.disks[0].hasConfirmedInformation && pending.disks[0].device.isEmpty &&
+               pending.disks[0].mountPoint == newSpelling, "a late timeout cannot restore the old device")
         expect(pending.operationResults[uuid]?.processExited == false && !pending.disks[0].isStateConfirmed &&
                !pending.disks[0].canMount && !pending.disks[0].canUnmount,
                "a refresh queued before timeout must not authorize a retry")
@@ -185,6 +197,12 @@ struct OperationCommandTests {
         pending.loadConfig(recheckStopped: false) { refreshed = true }
         waitUntil("opening a second window should finish") { refreshed }
         expect(pending.disks[0].requiresManualRefresh, "a new window cannot retry a stopped command")
+        expect(pending.deleteDisk(uuid: uuid) && pending.addDisk(uuid: uuid, mountPoint: target.path).success,
+               "replace the configuration while command exit remains unconfirmed")
+        waitUntil("saving the replacement must finish") { !pending.isLoading }
+        expect(pending.disks[0].requiresManualRefresh && !pending.disks[0].isTimeout &&
+               pending.disks[0].queryFailureMessage?.contains("进程退出") == true,
+               "replacing a configuration must retain the unconfirmed exit and its diagnostic")
         lookupFailure = .failed("无法核实卷状态")
         refreshed = false
         pending.loadConfig { refreshed = true }
