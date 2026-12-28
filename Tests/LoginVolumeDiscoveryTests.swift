@@ -385,7 +385,12 @@ struct LoginVolumeDiscoveryTests {
                                           "Internal": false, "FilesystemType": "ntfs", "MountPoint": root.path + "/Old"])
         shared.details["disk3s1"] = plist(["DeviceIdentifier": "disk3s1", "VolumeUUID": c,
                                           "Internal": false, "FilesystemType": "ntfs"])
-        let conflicts = shared.run().checkedForLogin()
+        let sharedInventory = shared.run()
+        let conflicts = sharedInventory.checkedForLogin()
+        let rechecked = sharedInventory.checkedForLogin(rechecking: a)
+        expect(rechecked.candidates.isEmpty && rechecked.issues.contains {
+            $0.uuid == a && $0.message.contains("目标挂载点冲突")
+        }, "single-volume rechecks must account for other volumes targeting the same directory")
         expect(conflicts.candidates.map(\.uuid) == [c] && conflicts.issues.map(\.uuid) == [a, b] &&
                conflicts.issues.allSatisfy { $0.message.contains("目标挂载点冲突") } &&
                !fm.fileExists(atPath: root.path + "/shared"),
@@ -412,7 +417,14 @@ struct LoginVolumeDiscoveryTests {
         let protected = try Login("\(a):\(mounted.path)\n\(b):\(home.path)\n\(c):\(emptyTarget.path)")
         protected.list = shared.list
         protected.details = shared.details
-        let permitted = protected.run().checkedForLogin()
+        let protectedInventory = protected.run()
+        let permitted = protectedInventory.checkedForLogin()
+        let onlyEmpty = protectedInventory.checkedForLogin(rechecking: c)
+        expect(onlyEmpty.candidates.map(\.uuid) == [c] && onlyEmpty.issues.isEmpty,
+               "a per-volume preflight must not repeat unrelated directory checks")
+        let onlyNonempty = protectedInventory.checkedForLogin(rechecking: a)
+        expect(onlyNonempty.candidates.isEmpty && onlyNonempty.issues.map(\.uuid) == [a],
+               "the selected directory must still be checked for existing files")
         let untouched = try String(contentsOf: marker, encoding: .utf8)
         expect(permitted.candidates.map(\.uuid) == [c] && permitted.issues.map(\.uuid) == [a, b] &&
                permitted.issues[0].message.contains("非空") && permitted.issues[1].message.contains("主目录") &&
@@ -428,7 +440,11 @@ struct LoginVolumeDiscoveryTests {
                                             "MountPoint": root.path + "/own"])
         occupied.details["disk4s1"] = plist(["DeviceIdentifier": "disk4s1", "MountPoint": alias.path + "/empty"])
         occupied.details["disk5s1"] = plist(["DeviceIdentifier": "disk5s1", "MountPoint": root.path + "/nested/child"])
-        let blocked = occupied.run().checkedForLogin()
+        let occupiedInventory = occupied.run()
+        let blocked = occupiedInventory.checkedForLogin()
+        let occupiedAgain = occupiedInventory.checkedForLogin(rechecking: a)
+        expect(occupiedAgain.candidates.isEmpty && occupiedAgain.issues.map(\.uuid) == [a] &&
+               occupiedAgain.issues[0].message.contains("占用"), "unconfigured mounts must still block the selected target")
         expect(blocked.candidates.isEmpty && blocked.issues.map(\.uuid) == [a, b, c] &&
                blocked.issues.allSatisfy { $0.message.contains("占用") } &&
                !fm.fileExists(atPath: root.path + "/own/child"),

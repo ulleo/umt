@@ -1,7 +1,7 @@
 import Foundation
 
 extension LoginInventory {
-    func checkedForLogin() -> LoginInventory {
+    func checkedForLogin(rechecking uuid: String? = nil) -> LoginInventory {
         var result = self
         let connected = targets.filter { devicesByUUID[$0.uuid] != nil }
         let groups = Dictionary(grouping: connected) { LoginMountPoint.key($0.path) }
@@ -17,6 +17,9 @@ extension LoginInventory {
             }
         }
         result.candidates = candidates.filter { disk in
+            // Rechecks still need all identities, targets and occupied paths, but only
+            // the selected volume can be acted on before the next fresh inventory.
+            if let uuid, disk.uuid != uuid { return false }
             guard !conflicts.contains(disk.uuid) else { return false }
             if disk.isMounted, LoginMountPoint.equivalent(disk.currentMount, disk.mountPoint) {
                 result.skipped[disk.uuid] = .atTarget

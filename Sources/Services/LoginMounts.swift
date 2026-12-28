@@ -156,8 +156,8 @@ private extension LoginVolumeDiscovery {
         let inventory = inspect(rechecking: candidate.device)
         guard !isCancelled() else { return nil }
         report.observe(inventory)
-        let fresh = inventory.checkedForLogin()
         let uuid = candidate.uuid
+        let fresh = inventory.checkedForLogin(rechecking: uuid)
         guard let disk = fresh.candidates.first(where: { $0.uuid == uuid }) else {
             report.collect(fresh.issues.filter { $0.uuid == uuid || $0.uuid == nil }, from: inventory)
             if candidate.canUnmount, fresh.skipped[uuid] == .offline,
@@ -218,7 +218,7 @@ private extension LoginVolumeDiscovery {
             if inventory.recheckTimedOut {
                 return stopped("无法核实原设备的卸载状态", recheckTimedOut: true)
             }
-            let fresh = inventory.checkedForLogin()
+            let fresh = inventory.checkedForLogin(rechecking: disk.uuid)
             if let issue = fresh.issues.first(where: { $0.uuid == disk.uuid || $0.uuid == nil }) {
                 return stopped(issue.message)
             }
